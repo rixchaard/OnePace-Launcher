@@ -1,9 +1,12 @@
 name: Build & Release
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versão (ex: v1.1.0)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -34,7 +37,7 @@ jobs:
             -noConsole `
             -title "One Pace Launcher" `
             -description "Launcher One Pace com legendas PT-BR" `
-            -version ${{ github.ref_name }} `
+            -version "${{ github.event.inputs.version }}" `
             -icon "icone.ico" `
             -requireAdmin
 
@@ -58,8 +61,8 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          name: One Pace Launcher ${{ github.ref_name }}
-          tag_name: ${{ github.ref_name }}
+          name: One Pace Launcher ${{ github.event.inputs.version }}
+          tag_name: ${{ github.event.inputs.version }}
           draft: false
           prerelease: false
           files: OnePace-Launcher.exe
