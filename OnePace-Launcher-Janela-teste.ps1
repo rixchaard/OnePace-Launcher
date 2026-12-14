@@ -267,8 +267,58 @@ function Instalar-Requisitos {
     Write-Host ''
     Write-Host 'Pronto. Feche este programa e abra de novo para o Windows enxergar o ffprobe.' -ForegroundColor Green
 }
+function Get-TorrentFiles([string]$MagnetOuUrl) {
+    $aria = Find-Tool 'aria2c.exe'
+    if (-not $aria) { throw "aria2 não encontrado" }
+
+    $tmpTorrent = Join-Path $env:TEMP "onepace_torrent_$([guid]::NewGuid()).torrent"
+    $tmpDir = Split-Path $tmpTorrent
+    $tmpName = Split-Path $tmpTorrent -Leaf
+
+    if ($MagnetOuUrl -like 'magnet:*') {
+        Write-Host "Baixando metadados do magnet..." -ForegroundColor Yellow
+        $exitCode = & $aria `
+            --bt-metadata-only=true `
+            --bt-save-metadata=true `
+            --bt-metadata-timeout=60 `
+            --dir=$tmpDir `
+            --out=$tmpName `
+            $MagnetOuUrl 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Falha ao baixar metadados do magnet (código $LASTEXITCODE)" }
+    } else {
+        Write-Host "Baixando arquivo .torrent..." -ForegroundColor Yellow
+        $exitCode = & $aria --dir=$tmpDir --out=$tmpName $MagnetOuUrl 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Falha ao baixar .torrent" }
+    }
+
+    if (-not (Test-Path -LiteralPath $tmpTorrent)) { throw "Arquivo .torrent não criado" }
+
+    $saida = & $aria -S $tmpTorrent 2>&1
+    Remove-Item -LiteralPath $tmpTorrent -Force -ErrorAction SilentlyContinue
+
+    $arquivos = @()
+    $parsing = $false
+    foreach ($linha in $saida -split "`n") {
+        $linha = $linha.Trim()
+        if ($linha -eq '===') { $parsing = $true; continue }
+        if (-not $parsing -or -not $linha) { continue }
+        if ($linha -match '^\d+\|') {
+            $partes = $linha -split '\|'
+            if ($partes.Count -ge 3) {
+                $arquivos += [pscustomobject]@{
+                    Index = [int]$partes[0]
+                    Path  = $partes[1]
+                    Size  = $partes[2]
+                    Name  = Split-Path $partes[1] -Leaf
+                }
+            }
+        }
+    }
+    return $arquivos
+}
+
 function Baixar-Episodios {
-    param($Itens)
+    param($Itens, [int[]]$SelectFiles = @())
     Write-Host ''
     Write-Host '=== Baixando episodios ===' -ForegroundColor Cyan
     $aria = Find-Tool 'aria2c.exe'
@@ -277,7 +327,14 @@ function Baixar-Episodios {
     foreach ($it in $lista) {
         $n++
         Write-Host ("[{0}/{1}] {2}" -f $n, $lista.Count, $it.t)
-        & $aria "--dir=$pastaVideos" --seed-time=0 --follow-torrent=mem --file-allocation=none --allow-overwrite=true --auto-file-renaming=false --summary-interval=2 --console-log-level=warn $it.u
+        $args = @("--dir=$pastaVideos", "--seed-time=0", "--follow-torrent=mem", "--file-allocation=none", "--allow-overwrite=true", "--auto-file-renaming=false", "--summary-interval=2", "--console-log-level=warn")
+        if ($SelectFiles.Count -gt 0 -and $it.u -like 'magnet:*') {
+            $selectArg = ($SelectFiles | Sort-Object | ForEach-Object { "$_" }) -join ','
+            $args += "--select-file=$selectArg"
+            Write-Host "  Selecionando arquivos: $selectArg" -ForegroundColor Cyan
+        }
+        $args += $it.u
+        & $aria @args
         if ($LASTEXITCODE -eq 0) { $ok++ } else { Write-Host ("[ERRO] Falhou: " + $it.t) -ForegroundColor Red }
     }
     Write-Host ''
@@ -352,6 +409,7 @@ input[type=checkbox]{width:16px;height:16px;padding:0;accent-color:#ff7a1a;flex:
 <script>
 const $=s=>document.querySelector(s);let from=0,busy=false,EPS=[],info='',det='',BR=[],ALL=[],SEL=new Set();
 let BT=0,CUR=-1,CAPAS={},capasOk=false;
+let TORRENT_FILES=[], TORRENT_MAGNET='';
 const A=(k,n,q)=>({k,n,q:q||n});
 const SAGAS=[
 {s:'eastblue',n:'Saga 1 - East Blue',a:[A('1','Romance Dawn'),A('2','Orange Town'),A('3','Syrup Village'),A('4','Gaimon'),A('5','Baratie'),A('6','Arlong Park'),A('6.5',"Buggy's Crew",'Buggy'),A('7','Loguetown')]},
@@ -411,19 +469,73 @@ function chOf(n){const m=n.match(/\]\[(\d+)/);return m?+m[1]:1e9}
 function tg(d,a){if(d.open)FECHADOS.delete(a);else FECHADOS.add(a);$('.filt .gb').textContent=GRUPOS.length&&GRUPOS.every(g=>FECHADOS.has(g[0]))?'Expandir tudo':'Recolher tudo'}
 function colapsa(){const todos=GRUPOS.length&&GRUPOS.every(g=>FECHADOS.has(g[0]));FECHADOS=todos?new Set():new Set(GRUPOS.map(g=>g[0]));drawList()}
 async function req(){try{const r=await api('/api/req'),ok=r.ffmpeg&&r.mkv&&r.aria,b=$('#reqbtn');b.textContent=ok?'✓ Instalado':'Instalar';b.disabled=ok;b.classList.toggle('done',ok);$('#reqp').textContent=ok?'FFmpeg, MKVToolNix e aria2 encontrados.':'Falta: '+[!r.ffmpeg&&'FFmpeg',!r.mkv&&'MKVToolNix',!r.aria&&'aria2'].filter(Boolean).join(', ')}catch(e){}}
-async function buscar(q){const my=++BT;$('#bres').textContent='Buscando...';ALL=[];BR=[];SEL=new Set();bcont();let r;try{r=await api('/api/buscar?q='+encodeURIComponent(q))}catch(e){if(my==BT)$('#bres').textContent='Erro: '+e.message;return}
+async function buscar(q){const my=++BT;$('#bres').textContent='Buscando...';ALL=[];BR=[];SEL=new Set();TORRENT_FILES=[];TORRENT_MAGNET='';bcont();let r;try{r=await api('/api/buscar?q='+encodeURIComponent(q))}catch(e){if(my==BT)$('#bres').textContent='Erro: '+e.message;return}
 if(my!=BT)return;
 if(r.erro){$('#bres').textContent='Erro: '+r.erro;return}
-ALL=r.items;filtra();bmarcar()}
+ALL=r.items;
+
+// Detectar pack único (ex: Onigashima Full Batch) - se for 1 item e for magnet ou tiver Onigashima no título
+if (ALL.length === 1 && (ALL[0].u.startsWith('magnet:') || /Onigashima/i.test(ALL[0].t))) {
+    $('#bres').textContent='Obtendo lista de arquivos do pack...';
+    try {
+        const tf = await api('/api/torrent-files', {method:'POST', body:JSON.stringify({magnet:ALL[0].u})});
+        if (tf.files && tf.files.length) {
+            TORRENT_FILES = tf.files;
+            TORRENT_MAGNET = ALL[0].u;
+            // Converter arquivos do torrent para formato BR
+            BR = TORRENT_FILES.map(f => ({
+                t: f.Name,
+                u: TORRENT_MAGNET,
+                sz: f.Size,
+                se: '-',
+                st: 'novo',
+                _torrentIndex: f.Index,
+                _isTorrentFile: true
+            }));
+            render();
+            bmarcar();
+            return;
+        }
+    } catch (e) {
+        console.error(e);
+    }
+}
+
+filtra();bmarcar()}
 function filtra(){LAST=-1;BR=ALL.filter(x=>$('#bext').checked||!/Extended/i.test(x.t));render()}
-function render(){const ST={ok:['ok','Já tem'],pend:['pend','Versão diferente'],novo:['nw','Novo']};
-$('#bres').innerHTML=BR.map((x,i)=>`<label class="ep"><span><input type="checkbox" ${SEL.has(x.t)?'checked':''} onclick="tog(event,${i})">${x.t.replace(/</g,'&lt;')}</span><span><small>${x.sz} · ${x.se} seeds</small> <span class="chip ${ST[x.st][0]}">${ST[x.st][1]}</span></span></label>`).join('')||'Nada encontrado.';bcont()}
+function render(){
+    const ST={ok:['ok','Já tem'],pend:['pend','Versão diferente'],novo:['nw','Novo']};
+    $('#bres').innerHTML=BR.map((x,i)=>{
+        const isTorrent = x._isTorrentFile;
+        const chip = isTorrent ? '<span class="chip nw">Arquivo do pack</span>' : `<span class="chip ${ST[x.st][0]}">${ST[x.st][1]}</span>`;
+        const seeds = isTorrent ? '' : `<small>${x.sz} · ${x.se} seeds</small>`;
+        return `<label class="ep"><span><input type="checkbox" ${SEL.has(x.t)?'checked':''} onclick="tog(event,${i})">${x.t.replace(/</g,'&lt;')}</span><span>${seeds} ${chip}</span></label>`;
+    }).join('')||'Nada encontrado.';bcont()}
 let LAST=-1;
 function tog(e,i){const c=e.target.checked;if(e.shiftKey&&LAST>=0){const a=Math.min(LAST,i),z=Math.max(LAST,i);for(let k=a;k<=z;k++){if(c)SEL.add(BR[k].t);else SEL.delete(BR[k].t)}LAST=i;render();return}if(c)SEL.add(BR[i].t);else SEL.delete(BR[i].t);LAST=i;bcont()}
 function bcont(){const n=BR.filter(x=>SEL.has(x.t)).length;$('#bsel').textContent=n?n+' selecionado(s)':'';upPlay()}
 function marcar(m){SEL=new Set(BR.filter(x=>m=='all'||(m=='novo'&&x.st=='novo')).map(x=>x.t));render()}
 function bmarcar(){marcar('novo')}
-async function baixar(){const it=BR.filter(x=>SEL.has(x.t)).map(x=>({t:x.t,u:x.u}));if(!it.length)return;const x=await (await fetch('/api/baixar',{method:'POST',body:JSON.stringify({items:it})})).json();if(!x.ok){alert('Já tem uma tarefa rodando.');return}$('#log').textContent='';from=0;info='';go('con')}
+async function baixar(){
+    const selected = BR.filter(x=>SEL.has(x.t));
+    if(!selected.length) return;
+
+    const isTorrentPack = selected.some(x=>x._isTorrentFile);
+    const items = selected.map(x=>({t:x.t,u:x.u}));
+
+    let selectFiles = [];
+    if (isTorrentPack && TORRENT_MAGNET) {
+        // Pegar índices dos arquivos do torrent selecionados
+        selectFiles = selected.filter(x=>x._isTorrentFile).map(x=>x._torrentIndex);
+    }
+
+    const body = {items};
+    if (selectFiles.length) body.selectFiles = selectFiles;
+
+    const x=await (await fetch('/api/baixar',{method:'POST',body:JSON.stringify(body)})).json();
+    if(!x.ok){alert('Já tem uma tarefa rodando.');return}
+    $('#log').textContent='';from=0;info='';go('con')
+}
 async function impLeg(){const r=await api('/api/pick?t=leg');if(!r.names||!r.names.length)return;const x=await (await fetch('/api/importar',{method:'POST',body:JSON.stringify({paths:r.names})})).json();alert(x.n+' item(ns) importado(s) em Legendas.')}
 async function tick(){try{const d=await api('/api/log?from='+from);from=d.total;const l=$('#log');for(const t of d.lines){const m=t.match(/Progres+o?:\s*(\d+)%|\((\d+)%\)/);if(m){const p=m[1]||m[2];$('#pg').style.width=p+'%';if(t[0]=='['){info='Baixando: '+p+'%';const v=t.match(/DL:(\S+)/),e=t.match(/ETA:([^\s\]]+)/);det=(v?v[1]+'/s':'')+(e?' · '+e[1]:'')}else{info='Juntando: '+p+'%';det=''}continue}
 let c='#ccc',x=t;const i=t.indexOf('|');if(i>0&&C[t.slice(0,i)]){c=C[t.slice(0,i)];x=t.slice(i+1)}else if(i==0)x=t.slice(1);const s=document.createElement('div');s.style.color=c;s.textContent=x;l.appendChild(s)}
@@ -716,13 +828,28 @@ $last = Get-Date; $seen = $false
                 try { $r.items = @(Buscar-Multi ([string]$q['q'])) } catch { $r.erro = $_.Exception.Message }
                 Send $ctx ($r | ConvertTo-Json -Depth 4 -Compress)
             }
+            '/api/torrent-files' {
+                $b = Read-Body $ctx
+                $magnet = $b.magnet
+                if (-not $magnet) { Send $ctx (@{ erro = 'magnet obrigatório' } | ConvertTo-Json -Compress); continue }
+                try {
+                    $files = Get-TorrentFiles $magnet
+                    Send $ctx (@{ files = $files } | ConvertTo-Json -Depth 3 -Compress)
+                } catch {
+                    Send $ctx (@{ erro = $_.Exception.Message } | ConvertTo-Json -Compress)
+                }
+            }
             '/api/baixar' {
                 $b = Read-Body $ctx
-                $its = @($b.items | Where-Object { $_.u -like 'https://nyaa.si/download/*' })
+                $its = @($b.items | Where-Object { $_.u -like 'https://nyaa.si/download/*' -or $_.u -like 'magnet:*' })
+                $selectFiles = @($b.selectFiles)  # array de índices
                 $ok = $false
                 if ($its.Count) {
                     $txt = ($its | ForEach-Object { "@{t='" + ($_.t -replace "'", "''") + "';u='" + ($_.u -replace "'", "''") + "'}" }) -join ','
-                    $ok = Start-Tarefa ("Baixar-Episodios -Itens @(" + $txt + ")")
+                    $selTxt = ($selectFiles | ForEach-Object { "$_" }) -join ','
+                    $cmd = "Baixar-Episodios -Itens @(" + $txt + ")"
+                    if ($selTxt) { $cmd += " -SelectFiles @(" + $selTxt + ")" }
+                    $ok = Start-Tarefa $cmd
                 }
                 Send $ctx (@{ ok = $ok } | ConvertTo-Json -Compress)
             }
