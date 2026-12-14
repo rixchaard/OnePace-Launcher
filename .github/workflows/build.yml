@@ -1,0 +1,68 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PowerShell
+        uses: actions/setup-powershell@v1
+        with:
+          version: 'latest'
+
+      - name: Install ps2exe
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name ps2exe -Scope CurrentUser -Force -AcceptLicense
+
+      - name: Build .exe
+        run: |
+          $modPath = (Get-Module -ListAvailable ps2exe).ModuleBase
+          & "$modPath\ps2exe.ps1" `
+            -inputFile "OnePace-Launcher-Janela-teste.ps1" `
+            -outputFile "OnePace-Launcher.exe" `
+            -noConsole `
+            -title "One Pace Launcher" `
+            -description "Launcher One Pace com legendas PT-BR" `
+            -version ${{ github.ref_name }} `
+            -icon "icone.ico" `
+            -requireAdmin
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnePace-Launcher
+          path: OnePace-Launcher.exe
+          retention-days: 30
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: OnePace-Launcher
+          path: .
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: One Pace Launcher ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          files: OnePace-Launcher.exe
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
