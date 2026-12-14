@@ -1,0 +1,27 @@
+# Binários compilados
+*.exe
+
+# Vídeos (não versionar)
+*.mkv
+*.mp4
+*.avi
+*.mov
+*.aria2
+
+# Temporários
+temp_mux/
+Fontes_tmp/
+*.tmp
+*.log
+
+# Cache
+Legendas/onepace-cache.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+Thumbs.db
+Desktop.ini
