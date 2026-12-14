@@ -474,14 +474,16 @@ if(my!=BT)return;
 if(r.erro){$('#bres').textContent='Erro: '+r.erro;return}
 ALL=r.items;
 
-// Detectar pack único (ex: Onigashima Full Batch) - se for 1 item e for magnet ou tiver Onigashima no título
-if (ALL.length === 1 && (ALL[0].u.startsWith('magnet:') || /Onigashima/i.test(ALL[0].t))) {
+// Detectar pack único (ex: Onigashima Full Batch) - 1 item com magnet OU URL nyaa.si/view OU Onigashima no título
+const packItem = ALL.find(x => x.magnet || x.u.includes('nyaa.si/view') || /Onigashima/i.test(x.t));
+if (ALL.length === 1 && packItem) {
     $('#bres').textContent='Obtendo lista de arquivos do pack...';
+    const magnet = packItem.magnet || packItem.u.replace('/view/', '/download/') + '.torrent';
     try {
-        const tf = await api('/api/torrent-files', {method:'POST', body:JSON.stringify({magnet:ALL[0].u})});
+        const tf = await api('/api/torrent-files', {method:'POST', body:JSON.stringify({magnet})});
         if (tf.files && tf.files.length) {
             TORRENT_FILES = tf.files;
-            TORRENT_MAGNET = ALL[0].u;
+            TORRENT_MAGNET = magnet;
             // Converter arquivos do torrent para formato BR
             BR = TORRENT_FILES.map(f => ({
                 t: f.Name,
@@ -623,9 +625,18 @@ function Buscar-Nyaa([string]$Termo) {
             foreach ($i in $xml.rss.channel.item) {
                 $t = [string]$i.title
                 if (-not $t.StartsWith('[One Pace]') -and $t -notmatch '(?i)Onigashima') { continue }
+
+                # Extrai infohash pra criar magnet
+                $infohash = ''
+                $infohashNode = $i.SelectSingleNode('nyaa:infohash', $ns)
+                if ($infohashNode) { $infohash = $infohashNode.InnerText }
+
                 $id = 0; if ([string]$i.link -match '/download/(\d+)\.torrent') { $id = [int]$matches[1] }
+                $viewUrl = [string]$i.link
+                $magnet = if ($infohash) { "magnet:?xt=urn:btih:$infohash&dn=" + [uri]::EscapeDataString($t) } else { '' }
+
                 $lista += [pscustomobject]@{
-                    t = $t; u = [string]$i.link; id = $id
+                    t = $t; u = $viewUrl; magnet = $magnet; id = $id
                     sz = $i.SelectSingleNode('nyaa:size', $ns).InnerText
                     se = $i.SelectSingleNode('nyaa:seeders', $ns).InnerText
                     k  = ($t -replace '\[[0-9A-Fa-f]{8}\]', '' -replace '\.mkv$', '')
@@ -633,26 +644,14 @@ function Buscar-Nyaa([string]$Termo) {
             }
         } catch { }
     }
-    $ns = New-Object Xml.XmlNamespaceManager($xml.NameTable)
-    $ns.AddNamespace('nyaa', 'https://nyaa.si/xmlns/nyaa')
-    $locais = @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' } | ForEach-Object { $_.Name })
-    $lista = foreach ($i in $xml.rss.channel.item) {
-        $t = [string]$i.title
-        if (-not $t.StartsWith('[One Pace]') -and $t -notmatch '(?i)Onigashima') { continue }
-        $id = 0; if ([string]$i.link -match '/download/(\d+)\.torrent') { $id = [int]$matches[1] }
-        [pscustomobject]@{
-            t = $t; u = [string]$i.link; id = $id
-            sz = $i.SelectSingleNode('nyaa:size', $ns).InnerText
-            se = $i.SelectSingleNode('nyaa:seeders', $ns).InnerText
-            k  = ($t -replace '\[[0-9A-Fa-f]{8}\]', '' -replace '\.mkv$', '')
-        }
-    }
+
+    # Remove duplicados por k (mantém o de maior id)
     $final = foreach ($g in ($lista | Group-Object k)) {
         $x = $g.Group | Sort-Object id -Descending | Select-Object -First 1
         $st = 'novo'
         if ($locais -contains $x.t) { $st = 'ok' }
         elseif (@($locais | Where-Object { ($_ -replace '\[[0-9A-Fa-f]{8}\]', '' -replace '\.mkv$', '') -eq $x.k }).Count) { $st = 'pend' }
-        [pscustomobject]@{ t = $x.t; u = $x.u; sz = $x.sz; se = $x.se; k = $x.k; st = $st }
+        [pscustomobject]@{ t = $x.t; u = $x.u; magnet = $x.magnet; sz = $x.sz; se = $x.se; k = $x.k; st = $st }
     }
     return @($final | Sort-Object k)
 }
