@@ -624,7 +624,11 @@ function Buscar-Nyaa([string]$Termo) {
             $locais = @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' } | ForEach-Object { $_.Name })
             foreach ($i in $xml.rss.channel.item) {
                 $t = [string]$i.title
-                if (-not $t.StartsWith('[One Pace]') -and $t -notmatch '(?i)Onigashima') { continue }
+
+                # Filtro: só One Pace OU Onigashima Paced (pack oficial)
+                $isOnePace = $t.StartsWith('[One Pace]')
+                $isOnigashimaPack = $t -match '(?i)Onigashima.*Paced'
+                if (-not $isOnePace -and -not $isOnigashimaPack) { continue }
 
                 # Extrai infohash pra criar magnet
                 $infohash = ''
