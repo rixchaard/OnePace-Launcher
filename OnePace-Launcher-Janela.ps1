@@ -54,7 +54,7 @@ function Find-Tool {
 
     # Locais comuns: instalacao tradicional, WinGet Links e PATH atualizado.
     $candidatos = @()
-    if ($Nome -in @('mkvmerge.exe', 'mkvextract.exe')) {
+    if ($Nome -in @('mkvmerge.exe', 'mkvextract.exe', 'mkvpropedit.exe')) {
         $candidatos += (Join-Path $mkvDirPadrao $Nome)
         $candidatos += (Join-Path 'C:\Program Files (x86)\MKVToolNix' $Nome)
     }
@@ -65,7 +65,7 @@ function Find-Tool {
             $prefixos = switch -Regex ($Nome) {
                 '^(ffmpeg|ffprobe)\.exe$' { @('Gyan.FFmpeg') ; break }
                 '^aria2c\.exe$' { @('aria2.aria2') ; break }
-                '^(mkvmerge|mkvextract)\.exe$' { @('MoritzBunkus.MKVToolNix') ; break }
+                '^(mkvmerge|mkvextract|mkvpropedit)\.exe$' { @('MoritzBunkus.MKVToolNix') ; break }
                 default { @() }
             }
             foreach ($prefixo in $prefixos) {
@@ -89,6 +89,7 @@ function Find-Tool {
 #  Fontes
 # ------------------------------------------------------------
 function Atualizar-Fontes {
+    param([string[]]$Somente = @())
     Write-Host ''
     Write-Host '=== Atualizando pasta de fontes ===' -ForegroundColor Cyan
     $mkvmerge   = Find-Tool 'mkvmerge.exe'
@@ -103,6 +104,7 @@ function Atualizar-Fontes {
     New-Item -ItemType Directory -Force $tmp | Out-Null
 
     $videos = @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' })
+    if ($Somente.Count) { $videos = @($videos | Where-Object { $Somente -contains $_.Name }) }
     $n = 0
     Push-Location $tmp
     foreach ($v in $videos) {
@@ -270,17 +272,49 @@ function Test-SubPTBR {
 function Get-SubsInfo {
     param([string]$Ffprobe, [string]$Arquivo)
     try {
-        $json = (& $Ffprobe -v error -select_streams s -show_entries 'stream=index:stream_tags=language,title' -of json $Arquivo 2>$null) -join ''
+        $json = (& $Ffprobe -v error -select_streams s -show_entries 'stream=index:stream_tags=language,title:stream_disposition=default' -of json $Arquivo 2>$null) -join ''
         if (-not $json) { return $null }
         $o = $json | ConvertFrom-Json
         $lista = @()
         foreach ($s in @($o.streams)) {
             $lang = ''; $tit = ''
             if ($s.tags) { $lang = [string]$s.tags.language; $tit = [string]$s.tags.title }
-            $lista += [pscustomobject]@{ idx = [int]$s.index; lang = $lang; title = $tit; pt = (Test-SubPTBR $lang $tit) }
+            $lista += [pscustomobject]@{ idx = [int]$s.index; lang = $lang; title = $tit; pt = (Test-SubPTBR $lang $tit); padrao = ([int]$s.disposition.default -eq 1) }
         }
         return ,$lista
     } catch { return $null }
+}
+
+# Deixa a legenda PT-BR (se o video ja tiver uma) como faixa padrao, sem refazer o video.
+function Definir-PadraoPT {
+    param([string[]]$Somente = @())
+    $mkvpropedit = Find-Tool 'mkvpropedit.exe'
+    $ffprobe = Find-Tool 'ffprobe.exe'
+    if (-not $mkvpropedit -or -not $ffprobe) {
+        Write-Host '[AVISO] mkvpropedit/ffprobe nao encontrados: nao foi possivel ajustar a legenda padrao.' -ForegroundColor Yellow
+        return
+    }
+    $videos = @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' })
+    if ($Somente.Count) { $videos = @($videos | Where-Object { $Somente -contains $_.Name }) }
+    foreach ($v in $videos) {
+        $r = Get-SubsInfo $ffprobe $v.FullName
+        if ($null -eq $r) { continue }
+        $subs = @($r)
+        if ($subs.Count -eq 0) { continue }
+        $alvo = 0
+        for ($i = 0; $i -lt $subs.Count; $i++) { if ($subs[$i].pt) { $alvo = $i + 1; break } }
+        if ($alvo -eq 0) { continue }
+        $padroes = @($subs | Where-Object { $_.padrao }).Count
+        if ($subs[$alvo - 1].padrao -and $padroes -eq 1) { continue }
+        $a = @($v.FullName)
+        for ($i = 1; $i -le $subs.Count; $i++) {
+            $flag = 0; if ($i -eq $alvo) { $flag = 1 }
+            $a += @('--edit', ('track:s' + $i), '--set', ('flag-default=' + $flag))
+        }
+        & $mkvpropedit @a | Out-Null
+        if ($LASTEXITCODE -lt 2) { Write-Host ('Legenda PT-BR definida como padrao: ' + $v.Name) -ForegroundColor Green }
+        else { Write-Host ('[AVISO] Nao consegui ajustar a legenda padrao: ' + $v.Name) -ForegroundColor Yellow }
+    }
 }
 
 function Test-Elevado {
@@ -489,6 +523,7 @@ function Baixar-Episodios {
     $aria = Find-Tool 'aria2c.exe'
     if (-not $aria) { Write-Host '[ERRO] aria2 nao encontrado. Use Instalar requisitos (aba Inicio).' -ForegroundColor Red; return }
     $lista = @($Itens); $n = 0; $ok = 0; $inicio = (Get-Date).AddSeconds(-5)
+    $antes = @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' } | ForEach-Object { $_.Name })
     foreach ($it in $lista) {
         $n++
         Write-Host ("[{0}/{1}] {2}" -f $n, $lista.Count, $it.t)
@@ -499,7 +534,19 @@ function Baixar-Episodios {
         else { Write-Host ("[ERRO] Falhou: " + $it.t) -ForegroundColor Red }
     }
     Write-Host ''
-    Write-Host ("Baixados: {0} de {1}. Agora use Episodios novos para juntar as legendas." -f $ok, $n) -ForegroundColor Green
+    Write-Host ("Baixados: {0} de {1}." -f $ok, $n) -ForegroundColor Green
+    if ($ok -gt 0) {
+        $novos = @(Get-ChildItem -LiteralPath $pastaVideos -File |
+            Where-Object { $_.Extension -eq '.mkv' -and (($antes -notcontains $_.Name) -or $_.LastWriteTime -ge $inicio) } |
+            ForEach-Object { $_.Name })
+        if ($novos.Count -gt 0) {
+            Write-Host ''
+            Write-Host ('=== Preparando a legenda PT-BR de ' + $novos.Count + ' episodio(s) baixado(s) ===') -ForegroundColor Cyan
+            Atualizar-Fontes -Somente $novos
+            Juntar-Legendas -Somente $novos
+            Definir-PadraoPT -Somente $novos
+        }
+    }
 }
 '@
 
@@ -640,7 +687,7 @@ $('#fchips').innerHTML=FL.map(f=>`<button class="chip2${FILT==f[0]?' on':''}" on
 const l=EPS.filter(x=>(FILT=='all'||x.s==FILT)&&x.n.toLowerCase().includes(q)),G=new Map();
 for(const x of l){const a=arcOf(x.n);if(!G.has(a))G.set(a,{ch:1e9,it:[]});const g=G.get(a);g.ch=Math.min(g.ch,chOf(x.n));g.it.push(x)}
 GRUPOS=[...G.entries()].sort((a,b)=>a[1].ch-b[1].ch);
-$('#list').innerHTML=GRUPOS.map(([a,g])=>{g.it.sort((p,r)=>{const a=parseEp(p.n),b=parseEp(r.n);return a.num-b.num||(a.ext>b.ext?1:a.ext<b.ext?-1:0)||chOf(p.n)-chOf(r.n)||p.n.localeCompare(r.n)});const ok=g.it.filter(x=>x.s=='ok').length;
+$('#list').innerHTML=GRUPOS.map(([a,g])=>{g.it.sort((p,r)=>{const a=parseEp(p.n),b=parseEp(r.n);return (a.num||9999)-(b.num||9999)||(a.ext>b.ext?1:a.ext<b.ext?-1:0)||chOf(p.n)-chOf(r.n)||p.n.localeCompare(r.n)});const ok=g.it.filter(x=>x.s=='ok').length;
 return `<details class="grp"${FECHADOS.has(a)?'':' open'} ontoggle="tg(this,'${a.replace(/'/g,"\\'")}')"><summary>${esc(a)} <small>${g.it.length} ep. · ${ok} com PT-BR</small></summary>`+g.it.map(x=>`<div class="ep"><span>${esc(x.n)}</span><span class="chip ${x.s}">${T[x.s]}</span></div>`).join('')+`</details>`}).join('')||'<span class="dim">Nenhum episódio nesse filtro.</span>';lblColapsa()}
 function tg(d,a){if(d.open)FECHADOS.delete(a);else FECHADOS.add(a);lblColapsa()}
 function colapsa(){const todos=GRUPOS.length&&GRUPOS.every(g=>FECHADOS.has(g[0]));FECHADOS=todos?new Set():new Set(GRUPOS.map(g=>g[0]));drawList()}
@@ -659,7 +706,7 @@ function arcIdx(x){if(CUR<0)return 0;const t=nz(x.t),a=SAGAS[CUR].a;let b=999,bl
 const nomeArco=s=>s.toLowerCase().replace(/arabasta/g,'alabasta').replace(/whiskey/g,'whisky').replace(/[^a-z0-9]/g,'').replace(/^water7/,'waterseven');
 function parseEp(t){const b=t.replace(/\[[^\]]*\]/g,' ').replace(/\.mkv/ig,' ').replace(/\(\d+\)/g,' ').replace(/\s+/g,' ').trim(),re=/(?<![\w.])(\d{1,3})(?![\w.])/g;let m,u=null,d=null;while((m=re.exec(b))){u=m;if(m[1].length>1)d=m}
 const k=d||u;if(!k)return{arc:nomeArco(b),num:0,ext:''};const resto=b.slice(k.index+k[0].length);return{arc:nomeArco(b.slice(0,k.index)),num:+k[1],ext:/extended/i.test(resto)?'e':/alternate/i.test(resto)?'a':''}}
-function epNum(x){return x.pack?0:parseEp(x.t).num}
+function epNum(x){return x.pack?0:(parseEp(x.t).num||9999)}
 function ordena(l){if(CUR>=0&&ARCJ>=0)l=l.filter(x=>{const a=arcIdx(x);return a==ARCJ||a==999});return l.map(x=>({x,a:arcIdx(x),n:epNum(x),e:/Extended|Alternate/i.test(x.t)?1:0,c:chOf(x.t)})).sort((p,r)=>p.a-r.a||(CUR<0?p.c-r.c||p.n-r.n:p.n-r.n)||p.e-r.e||p.c-r.c||p.x.t.localeCompare(r.x.t)).map(o=>o.x)}
 async function buscar(q){const terms=[].concat(q).join('|').split('|').map(x=>x.trim()).filter(Boolean);LQ=terms.join('|');DBG=[];const my=++BT;
 ALL=[];BR=[];SEL=new Set();PK={};bcont();const packs=terms.length<=3,M=new Map();let erro='',n=0;
@@ -679,7 +726,7 @@ if(q!='all'&&q!='best')l=l.filter(x=>x.pack||resOf(x.t)==+q);
 if(q!='all'){/* um item por episodio: maior resolução; empate = o mais novo no Nyaa (Arabasta e Alabasta contam como o mesmo) */
 const m=new Map();for(const x of l){if(x.pack)continue;const k=keyOf(x.t),b=m.get(k);if(!b||melhor(x,b))m.set(k,x)}l=l.filter(x=>x.pack||m.get(keyOf(x.t))===x)}
 if(q!='all'){/* packs: mesma regra de qualidade e sem repetir o que ja aparece como episodio solto */
-const an=x=>x.pack?nomeArco(x.t.replace(/\[[^\]]*\]/g,' ').replace(/\.mkv/ig,' ')):parseEp(x.t).arc;const solto=new Set(l.filter(x=>!x.pack).map(an));
+const an=x=>x.pack?nomeArco(x.t.replace(/\[[^\]]*\]/g,' ').replace(/\.mkv/ig,' ').replace(/\(defunct\)/ig,' ')):parseEp(x.t).arc;const solto=new Set(l.filter(x=>!x.pack).map(an));
 if(q=='best'){const m=new Map();for(const x of l){if(!x.pack)continue;const k=an(x),b=m.get(k);if(!b||resOf(x.t)>resOf(b.t))m.set(k,x)}l=l.filter(x=>!x.pack||m.get(an(x))===x)}
 else l=l.filter(x=>!x.pack||!resOf(x.t)||resOf(x.t)==+q);
 l=l.filter(x=>!x.pack||!solto.has(an(x)))}
@@ -704,7 +751,7 @@ const ONI_EP=30,ONI_CAP=1015;
 /* mostra "Onigashima 30" em diante; sem esse numero no nome, usa o capitulo do comeco do nome (1015 em diante) */
 function oniOk(n){const m=n.match(/onigashima\s+0*(\d{1,3})\b/i);if(m)return +m[1]>=ONI_EP;const c=n.match(/^\s*\[(?:One Pace\]\[)?(\d{3,4})/i);return !c||+c[1]>=ONI_CAP}
 /* ordem crescente: capitulo do comeco do nome; sem ele, Onigashima antes de End of Wano, depois o numero */
-function ordPack(f){const cap=n=>{const m=n.match(/^\s*\[(?:One Pace\]\[)?(\d{3,4})/i);return m?+m[1]:1e9};return f.map(x=>({x,c:cap(x.n),g:/onigashima/i.test(x.n)?0:1,p:parseEp(x.n).num})).sort((a,b)=>a.c-b.c||a.g-b.g||a.p-b.p||a.x.n.localeCompare(b.x.n)).map(o=>o.x)}
+function ordPack(f){const cap=n=>{const m=n.match(/^\s*\[(?:One Pace\]\[)?(\d{3,4})/i);return m?+m[1]:1e9};return f.map(x=>({x,c:cap(x.n),g:/onigashima/i.test(x.n)?0:1,p:(parseEp(x.n).num||9999)})).sort((a,b)=>a.c-b.c||a.g-b.g||a.p-b.p||a.x.n.localeCompare(b.x.n)).map(o=>o.x)}
 function tog(e,i){const c=e.target.checked;if(e.shiftKey&&LAST>=0){const a=Math.min(LAST,i),z=Math.max(LAST,i);for(let k=a;k<=z;k++){if(BR[k].pack)continue;if(c)SEL.add(BR[k].t);else SEL.delete(BR[k].t)}LAST=i;render();return}
 if(c)SEL.add(BR[i].t);else SEL.delete(BR[i].t);LAST=i;bcont()}
 function ptog(e,i,j){const p=PK[BR[i].t],c=e.target.checked;if(e.shiftKey&&p.last>=0){const a=Math.min(p.last,j),z=Math.max(p.last,j);for(let k=a;k<=z;k++){if(c)p.sel.add(p.files[k].i);else p.sel.delete(p.files[k].i)}p.last=j;render();return}
@@ -757,14 +804,14 @@ function Test-SubPTBR {
 function Get-SubsInfo {
     param([string]$Ffprobe, [string]$Arquivo)
     try {
-        $json = (& $Ffprobe -v error -select_streams s -show_entries 'stream=index:stream_tags=language,title' -of json $Arquivo 2>$null) -join ''
+        $json = (& $Ffprobe -v error -select_streams s -show_entries 'stream=index:stream_tags=language,title:stream_disposition=default' -of json $Arquivo 2>$null) -join ''
         if (-not $json) { return $null }
         $o = $json | ConvertFrom-Json
         $lista = @()
         foreach ($s in @($o.streams)) {
             $lang = ''; $tit = ''
             if ($s.tags) { $lang = [string]$s.tags.language; $tit = [string]$s.tags.title }
-            $lista += [pscustomobject]@{ idx = [int]$s.index; lang = $lang; title = $tit; pt = (Test-SubPTBR $lang $tit) }
+            $lista += [pscustomobject]@{ idx = [int]$s.index; lang = $lang; title = $tit; pt = (Test-SubPTBR $lang $tit); padrao = ([int]$s.disposition.default -eq 1) }
         }
         return ,$lista
     } catch { return $null }
@@ -815,14 +862,14 @@ function Update-Path {
 
 function Find-Tool-Local([string]$Nome) {
     $nomes = @()
-    if ($Nome -in @('mkvmerge.exe', 'mkvextract.exe')) { $nomes += 'C:\Program Files\MKVToolNix'; $nomes += 'C:\Program Files (x86)\MKVToolNix' }
+    if ($Nome -in @('mkvmerge.exe', 'mkvextract.exe', 'mkvpropedit.exe')) { $nomes += 'C:\Program Files\MKVToolNix'; $nomes += 'C:\Program Files (x86)\MKVToolNix' }
     if ($env:LOCALAPPDATA) {
         $links = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
         $p = Join-Path $links $Nome
         if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
         $pacotes = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
         if (Test-Path -LiteralPath $pacotes) {
-            $prefixo = if ($Nome -in @('ffmpeg.exe','ffprobe.exe')) { 'Gyan.FFmpeg' } elseif ($Nome -eq 'aria2c.exe') { 'aria2.aria2' } elseif ($Nome -in @('mkvmerge.exe','mkvextract.exe')) { 'MoritzBunkus.MKVToolNix' } else { '' }
+            $prefixo = if ($Nome -in @('ffmpeg.exe','ffprobe.exe')) { 'Gyan.FFmpeg' } elseif ($Nome -eq 'aria2c.exe') { 'aria2.aria2' } elseif ($Nome -in @('mkvmerge.exe','mkvextract.exe','mkvpropedit.exe')) { 'MoritzBunkus.MKVToolNix' } else { '' }
             if ($prefixo) {
                 foreach ($d in @(Get-ChildItem -LiteralPath $pacotes -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ($prefixo + '*') })) {
                     $f = Get-ChildItem -LiteralPath $d.FullName -Filter $Nome -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -888,7 +935,7 @@ function Buscar-Nyaa([string]$Termo, [bool]$Packs = $true) {
         $ns.AddNamespace('nyaa', 'https://nyaa.si/xmlns/nyaa')
         foreach ($i in $itens) {
             $t = [string]$i.title; $pack = $false
-            if ($t -match '(?i)\(defunct\)') { continue }
+            $defunct = [bool]($t -match '(?i)\(defunct\)')
             if ($t.StartsWith('[One Pace]')) {
                 # episodio: "... Water Seven 05 [1080p]" ou termina em .mkv; o resto (arco inteiro) e pack
                 $ep = ($t -match '(?i)\.mkv$') -or ($t -match '(?i)\s\d{1,2}(\s+(extended|alternate))?\s*\[\d{3,4}p\]')
@@ -900,7 +947,7 @@ function Buscar-Nyaa([string]$Termo, [bool]$Packs = $true) {
             $id = 0; if ([string]$i.link -match '/download/(\d+)\.torrent') { $id = [int]$matches[1] }
             $seed = 0; try { $seed = [int]$i.SelectSingleNode('nyaa:seeders', $ns).InnerText } catch { }
             $lista += [pscustomobject]@{
-                t = $t; u = [string]$i.link; id = $id; pack = $pack; seed = $seed
+                t = $t; u = [string]$i.link; id = $id; pack = $pack; seed = $seed; defunct = $defunct
                 sz = $i.SelectSingleNode('nyaa:size', $ns).InnerText
                 se = [string]$seed
                 k  = ($t -replace '\[[0-9A-Fa-f]{8}\]', '' -replace '\.mkv$', '' -replace '\s*\(\d+\)\s*$', '').Trim()
@@ -913,6 +960,12 @@ function Buscar-Nyaa([string]$Termo, [bool]$Packs = $true) {
             else { $pal = ($Termo -split '[^A-Za-z0-9]+' | Sort-Object Length -Descending | Select-Object -First 1); if ($pal.Length -ge 4) { [void]$buscas.Add('one pace ' + $pal); $nt = Norm-Txt $pal } }
         }
     }
+    # Pacotes "(Defunct)" so entram quando o arco nao tem nenhum episodio solto ativo
+    # (ex.: Romance Dawn 01-04 so existem no pack [1-7] Romance Dawn [1080p] (Defunct)).
+    $ativos = @($lista | Where-Object { -not $_.defunct })
+    $soltoAtivo = @($ativos | Where-Object { -not $_.pack -and ($_.t -notmatch '(?i)\bv\d\b') }).Count
+    if ($soltoAtivo -gt 0) { $lista = $ativos }
+    else { $lista = @($lista | Where-Object { (-not $_.defunct) -or $_.pack }) }
     $final = foreach ($g in ($lista | Group-Object k)) {
         $x = $g.Group | Sort-Object @{ e = 'seed'; Descending = $true }, @{ e = 'id'; Descending = $true } | Select-Object -First 1
         $st = 'novo'
