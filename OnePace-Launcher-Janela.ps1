@@ -3,6 +3,23 @@
 if ($PSScriptRoot) { $base = $PSScriptRoot }
 else { $base = Split-Path -Parent ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) }
 Set-Location -LiteralPath $base
+
+# O WinGet nao permite instalar pacotes no escopo do usuario a partir de um
+# processo elevado. Se o launcher for aberto como administrador, relanca-o
+# pelo Shell do Windows (Explorer) com o token normal do usuario.
+try {
+    $identidade = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identidade)
+    $elevado = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($elevado -and $PSCommandPath) {
+        $shell = New-Object -ComObject Shell.Application
+        $argumentos = '-NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '"'
+        $shell.ShellExecute('powershell.exe', $argumentos, $base, 'open', 1)
+        exit
+    }
+} catch {
+    # Se nao for possivel relancar, continua; o log do WinGet indicara a falha.
+}
 # Se existir a pasta Episodios, os .mkv ficam la (e so ela precisa ser compartilhada)
 $pastaVideos = $base
 if (Test-Path -LiteralPath (Join-Path $base 'Episodios')) { $pastaVideos = Join-Path $base 'Episodios' }
@@ -248,7 +265,13 @@ function Instalar-Requisitos {
     )
     foreach ($pacote in $pacotes) {
         Write-Host ('Instalando/verificando ' + $pacote.Nome + '...') -ForegroundColor Cyan
-        & $wingetPath install --id $pacote.Id -e --accept-package-agreements --accept-source-agreements
+        # FFmpeg e aria2 devem ser instalados no perfil do usuario. MKVToolNix
+        # mantem o escopo padrao para respeitar instalacoes existentes.
+        if ($pacote.Id -in @('Gyan.FFmpeg', 'aria2.aria2')) {
+            & $wingetPath install --id $pacote.Id -e --scope user --accept-package-agreements --accept-source-agreements
+        } else {
+            & $wingetPath install --id $pacote.Id -e --accept-package-agreements --accept-source-agreements
+        }
         $codigo = $LASTEXITCODE
         Update-Path
         $faltam = @($pacote.Arquivos | Where-Object { -not (Find-Tool $_) })
