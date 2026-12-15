@@ -277,29 +277,56 @@ function Invoke-WingetNaoElevado {
     try {
         Set-Content -LiteralPath $bat -Value $linhas -Encoding ASCII
         $usuario = $env:USERDOMAIN + '\' + $env:USERNAME
-        $acao = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/c "' + $bat + '"')
+        $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "& ''' + $bat + '''"')
         $princ = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Limited
         Register-ScheduledTask -TaskName $tarefa -Action $acao -Principal $princ -Force | Out-Null
         Start-ScheduledTask -TaskName $tarefa
-        $limite = (Get-Date).AddMinutes(10)
+        $inicio = Get-Date
+        $limite = $inicio.AddMinutes(15)
         $pronto = $false
+        $impressas = 0
+        $progresso = ''
+        $ultimoAviso = $inicio
         while (-not $pronto -and (Get-Date) -lt $limite) {
             Start-Sleep -Seconds 2
+            $texto = ''
             try {
                 if (Test-Path -LiteralPath $log) {
-                    $pronto = [bool](Select-String -LiteralPath $log -Pattern '^EXITCODE=' -Quiet)
+                    $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+                    try {
+                        $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
+                        $texto = $sr.ReadToEnd()
+                    } finally { $fs.Dispose() }
                 }
             } catch {}
-        }
-        if (Test-Path -LiteralPath $log) {
-            foreach ($l in @(Get-Content -LiteralPath $log -Encoding UTF8)) {
-                if ($l -match '^EXITCODE=(-?\d+)') { $global:CodigoWingetNE = [int]$Matches[1]; continue }
-                if ($l -match '^[\s\-\\|/]*$') { continue }
-                if ($l -match '[\u2588\u2592]') { continue }
-                Write-Host ('  ' + $l)
+            if ($texto) {
+                $todas = [regex]::Split($texto, '\r?\n')
+                $completas = $todas.Count - 1
+                for ($i = $impressas; $i -lt $completas; $i++) {
+                    $l = $todas[$i]
+                    if ($l -match '^EXITCODE=(-?\d+)') { $global:CodigoWingetNE = [int]$Matches[1]; $pronto = $true; continue }
+                    if ($l -match '[\u2588\u2592]') {
+                        $m = [regex]::Matches($l, '\d+(\.\d+)?\s*[KMG]B\s*/\s*\d+(\.\d+)?\s*[KMG]B')
+                        if ($m.Count -gt 0) { $progresso = $m[$m.Count - 1].Value }
+                        continue
+                    }
+                    if ($l -match '^[\s\-\\|/]*$') { continue }
+                    Write-Host ('  ' + $l)
+                    $ultimoAviso = Get-Date
+                }
+                if ($completas -gt $impressas) { $impressas = $completas }
             }
-        } else {
-            Write-Host '[AVISO] O WinGet sem elevacao nao gerou saida (tempo esgotado).' -ForegroundColor Yellow
+            if (-not $pronto -and ((Get-Date) - $ultimoAviso).TotalSeconds -ge 10) {
+                $seg = [int]((Get-Date) - $inicio).TotalSeconds
+                $msg = '  ... aguardando o WinGet (' + $seg + 's)'
+                if ($progresso) { $msg += ' - ' + $progresso }
+                Write-Host $msg
+                $ultimoAviso = Get-Date
+            }
+        }
+        if (-not $pronto) {
+            Write-Host '[AVISO] O WinGet nao terminou a tempo (15 min). Cancelando a tarefa.' -ForegroundColor Yellow
+            Stop-ScheduledTask -TaskName $tarefa -ErrorAction SilentlyContinue
         }
     } catch {
         Write-Host ('[AVISO] Falha ao executar o WinGet sem elevacao: ' + $_.Exception.Message) -ForegroundColor Yellow
