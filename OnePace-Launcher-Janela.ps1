@@ -960,12 +960,15 @@ function Buscar-Nyaa([string]$Termo, [bool]$Packs = $true) {
             else { $pal = ($Termo -split '[^A-Za-z0-9]+' | Sort-Object Length -Descending | Select-Object -First 1); if ($pal.Length -ge 4) { [void]$buscas.Add('one pace ' + $pal); $nt = Norm-Txt $pal } }
         }
     }
-    # Pacotes "(Defunct)" so entram quando o arco nao tem nenhum episodio solto ativo
-    # (ex.: Romance Dawn 01-04 so existem no pack [1-7] Romance Dawn [1080p] (Defunct)).
-    $ativos = @($lista | Where-Object { -not $_.defunct })
-    $soltoAtivo = @($ativos | Where-Object { -not $_.pack -and ($_.t -notmatch '(?i)\bv\d\b') }).Count
+    # versoes V2 nunca entram na lista de episodios (o usuario nao quer V2)
+    $semV2 = @($lista | Where-Object { -not ($_.t -match '(?i)\bv\d\b') })
+    # Pacotes "(Defunct)" e episodios soltos defunct so entram quando o arco
+    # nao tem nenhum episodio solto ativo (ex.: Romance Dawn 01-04 so existem
+    # no pack [1-7] Romance Dawn [1080p] (Defunct)).
+    $ativos = @($semV2 | Where-Object { -not $_.defunct })
+    $soltoAtivo = @($ativos | Where-Object { -not $_.pack }).Count
     if ($soltoAtivo -gt 0) { $lista = $ativos }
-    else { $lista = @($lista | Where-Object { (-not $_.defunct) -or $_.pack }) }
+    else { $lista = $semV2 }
     $final = foreach ($g in ($lista | Group-Object k)) {
         $x = $g.Group | Sort-Object @{ e = 'seed'; Descending = $true }, @{ e = 'id'; Descending = $true } | Select-Object -First 1
         $st = 'novo'
