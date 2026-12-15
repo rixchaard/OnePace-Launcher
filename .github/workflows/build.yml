@@ -5,29 +5,31 @@ on:
   push:
     tags:
       - 'v*'
+
   workflow_dispatch:
     inputs:
       version:
-        description: 'Versão (ex: v1.0.1)'
+        description: 'Release version (example: v1.0.1)'
         required: true
-        type: string
+        default: 'v1.0.1'
 
 permissions:
   contents: write
 
 jobs:
   build:
+    name: Build .exe
     runs-on: windows-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install ps2exe
+      - name: Install PS2EXE
         shell: pwsh
         run: |
-          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-          Install-Module -Name ps2exe -Scope CurrentUser -Force -AcceptLicense
+          Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process -Force
+          Install-Module -Name ps2exe -Scope CurrentUser -Force -AllowClobber
 
       - name: Build .exe
         shell: pwsh
@@ -43,20 +45,23 @@ jobs:
             throw "Invalid executable version: $exeVersion"
           }
 
-          $modPath = (Get-Module -ListAvailable ps2exe |
-            Select-Object -First 1).ModuleBase
+          Write-Host "Release version: $releaseVersion"
+          Write-Host "Executable version: $exeVersion"
 
-          if (-not $modPath) {
-            throw "ps2exe module not found!"
+          if (-not (Test-Path "OnePace-Launcher-Janela.ps1")) {
+            throw "Main PS1 file not found!"
           }
 
-          $ps2exeScript = Join-Path $modPath "ps2exe.ps1"
-
-          if (-not (Test-Path $ps2exeScript)) {
-            throw "ps2exe.ps1 not found!"
+          if (-not (Test-Path "icone.ico")) {
+            throw "Icon file not found!"
           }
 
-          & $ps2exeScript `
+          Import-Module ps2exe -Force -ErrorAction Stop
+
+          $command = Get-Command Invoke-ps2exe -ErrorAction Stop
+          Write-Host "PS2EXE command found: $($command.Name)"
+
+          Invoke-ps2exe `
             -inputFile "OnePace-Launcher-Janela.ps1" `
             -outputFile "OnePace-Launcher.exe" `
             -noConsole `
@@ -67,38 +72,37 @@ jobs:
             -requireAdmin
 
           if (-not (Test-Path "OnePace-Launcher.exe")) {
-            throw "Executable was not created!"
+            throw "Executable was not created by PS2EXE!"
           }
 
           $exe = Get-Item "OnePace-Launcher.exe"
           Write-Host "SUCCESS: $($exe.Name) - $($exe.Length) bytes"
 
-      - name: Upload artifact
+      - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
           name: OnePace-Launcher
           path: OnePace-Launcher.exe
-          retention-days: 30
+          if-no-files-found: error
 
   release:
+    name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download artifact
+      - name: Download executable
         uses: actions/download-artifact@v4
         with:
           name: OnePace-Launcher
-          path: .
+          path: release
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          name: One Pace Launcher ${{ github.event.inputs.version || github.ref_name }}
           tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          name: One Pace Launcher ${{ github.event.inputs.version || github.ref_name }}
+          files: release/OnePace-Launcher.exe
+          generate_release_notes: true
           draft: false
           prerelease: false
-          files: OnePace-Launcher.exe
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
