@@ -515,6 +515,19 @@ function Mover-Pack {
     }
 }
 
+# Extrai o magnet direto de uma pagina de view do Nyaa (ex.: nyaa.si/view/1966911).
+function Extrair-MagnetNyaa([string]$Url) {
+    try {
+        $html = (Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 20).Content
+        $m = [regex]::Match($html, 'magnet:\?xt=urn:btih:[0-9a-zA-Z]+(&[^"\s<&]+)*')
+        if ($m.Success) {
+            # A pagina vem com entidades HTML (&amp; etc.); decodifica para o magnet ficar valido.
+            return [System.Net.WebUtility]::HtmlDecode($m.Value)
+        }
+    } catch {}
+    return $null
+}
+
 function Baixar-Episodios {
     # Itens: t (titulo), u (torrent/magnet), tf (.torrent local, opcional), sel (indices "1,3,5", opcional), root (pasta do pack, opcional)
     param($Itens)
@@ -526,10 +539,31 @@ function Baixar-Episodios {
     $antes = @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' } | ForEach-Object { $_.Name })
     foreach ($it in $lista) {
         $n++
+        $isDefunct = [bool]($it.defunct)
+        if ($isDefunct) { Write-Host ("[AVISO] Item marcado como defunct no Nyaa (pode nao ter seeders): {0}" -f $it.t) -ForegroundColor Yellow }
         Write-Host ("[{0}/{1}] {2}" -f $n, $lista.Count, $it.t)
         $alvo = $it.u; if ($it.tf) { $alvo = $it.tf }
+        # Se for link do Nyaa (view ou download), tentar extrair o magnet direto da
+        # pagina de view (mesmo que o uTorrent usa). O .torrent bruto pode nao
+        # trazer todos os trackers/seeders.
+        if ($alvo -like 'https://nyaa.si/*') {
+            $id = 0
+            if ($alvo -match 'nyaa\.si/view/(\d+)') { $id = [int]$matches[1] }
+            elseif ($alvo -match 'nyaa\.si/download/(\d+)\.torrent') { $id = [int]$matches[1] }
+            if ($id -gt 0) {
+                $view = 'https://nyaa.si/view/' + $id
+                $mag = Extrair-MagnetNyaa $view
+                if ($mag) { $alvo = $mag; Write-Host ("    Magnet extraido da pagina Nyaa: {0}" -f $alvo) }
+                else { Write-Host ("    Nao consegui extrair magnet, usando link direto: {0}" -f $alvo) -ForegroundColor Yellow }
+            }
+        }
+        Write-Host ("    Baixando de: {0}" -f $alvo)
         $extra = @(); if ($it.sel) { $extra += ('--select-file=' + $it.sel); Write-Host ('Episodios escolhidos do pack: ' + $it.sel) }
-        & $aria "--dir=$pastaVideos" --seed-time=0 --follow-torrent=mem --file-allocation=none --allow-overwrite=true --auto-file-renaming=false --summary-interval=2 --console-log-level=warn @extra $alvo
+        $t0 = Get-Date
+        & $aria "--dir=$pastaVideos" --seed-time=0 --follow-torrent=mem --file-allocation=none --allow-overwrite=true --auto-file-renaming=false --summary-interval=2 --console-log-level=warn --timeout=120 --max-tries=3 --connect-timeout=30 @extra $alvo
+        $t1 = Get-Date
+        $dur = [int](($t1 - $t0).TotalSeconds)
+        Write-Host ("    saiu com codigo {0} depois de {1}s" -f $LASTEXITCODE, $dur)
         if ($LASTEXITCODE -eq 0) { $ok++; Mover-Pack -Root ([string]$it.root) -Desde $inicio }
         else { Write-Host ("[ERRO] Falhou: " + $it.t) -ForegroundColor Red }
     }
@@ -725,11 +759,10 @@ let l=ALL.filter(x=>x.pack||ext||!/Extended/i.test(x.t));
 if(q!='all'&&q!='best')l=l.filter(x=>x.pack||resOf(x.t)==+q);
 if(q!='all'){/* um item por episodio: maior resolução; empate = o mais novo no Nyaa (Arabasta e Alabasta contam como o mesmo) */
 const m=new Map();for(const x of l){if(x.pack)continue;const k=keyOf(x.t),b=m.get(k);if(!b||melhor(x,b))m.set(k,x)}l=l.filter(x=>x.pack||m.get(keyOf(x.t))===x)}
-if(q!='all'){/* packs: mesma regra de qualidade e sem repetir o que ja aparece como episodio solto */
-const an=x=>x.pack?nomeArco(x.t.replace(/\[[^\]]*\]/g,' ').replace(/\.mkv/ig,' ').replace(/\(defunct\)/ig,' ')):parseEp(x.t).arc;const solto=new Map();l.filter(x=>!x.pack).forEach(x=>{if(!x.defunct)solto.set(an(x),true)});
+if(q!='all'){/* packs: mesma regra de qualidade (nao remove pack por causa de episodio solto do arco) */
+const an=x=>x.pack?nomeArco(x.t.replace(/\[[^\]]*\]/g,' ').replace(/\.mkv/ig,' ').replace(/\(defunct\)/ig,' ')):parseEp(x.t).arc;
 if(q=='best'){const m=new Map();for(const x of l){if(!x.pack)continue;const k=an(x),b=m.get(k);if(!b||resOf(x.t)>resOf(b.t))m.set(k,x)}l=l.filter(x=>!x.pack||m.get(an(x))===x)}
-else l=l.filter(x=>!x.pack||!resOf(x.t)||resOf(x.t)==+q);
-l=l.filter(x=>!x.pack||!solto.has(an(x)))}
+else l=l.filter(x=>!x.pack||!resOf(x.t)||resOf(x.t)==+q);}
 BR=l;const ok=new Set(BR.map(x=>x.t));SEL=new Set([...SEL].filter(t=>ok.has(t)));render()}
 function render(){const ST={ok:['ok','Já tem'],pend:['pend','Versão diferente'],novo:['nw','Novo']};
 $('#bres').innerHTML=BR.map((x,i)=>x.pack?renderPack(x,i):`<label class="ep"><span><input type="checkbox" ${SEL.has(x.t)?'checked':''} onclick="tog(event,${i})">${esc(x.t)}</span><span><small>${x.sz} · ${x.se} seeds</small> <span class="chip ${ST[x.st][0]}">${ST[x.st][1]}</span></span></label>`).join('')||(VAZIO+dbgTxt());bcont()}
@@ -761,7 +794,7 @@ function marcar(m){SEL=new Set(BR.filter(x=>!x.pack&&(m=='all'||(m=='novo'&&x.st
 BR.forEach(x=>{const p=PK[x.t];if(x.pack&&p&&p.files)p.sel=new Set(p.files.filter(f=>m=='all'||(m=='novo'&&f.st=='novo')).map(f=>f.i))});render()}
 function bmarcar(){marcar('novo')}
 async function baixar(){const it=[];
-BR.forEach(x=>{if(x.pack){const p=PK[x.t];if(p&&p.files&&p.sel.size)it.push({t:x.t,u:x.u,tf:p.tf,root:p.root,sel:[...p.sel].sort((a,b)=>a-b).join(',')})}else if(SEL.has(x.t))it.push({t:x.t,u:x.u})});
+BR.forEach(x=>{if(x.pack){const p=PK[x.t];if(p&&p.files&&p.sel.size)it.push({t:x.t,u:x.u,tf:p.tf,root:p.root,sel:[...p.sel].sort((a,b)=>a-b).join(',')})}else if(SEL.has(x.t))it.push({t:x.t,u:x.u,defunct:x.defunct})});
 if(!it.length)return;const r=await (await fetch('/api/baixar',{method:'POST',body:JSON.stringify({items:it})})).json();
 if(!r.ok){alert('Já tem uma tarefa rodando, ou a seleção não é válida.');return}$('#log').textContent='';from=0;info='';det='';go('con')}
 async function impLeg(){const r=await api('/api/pick?t=leg');if(!r.names||!r.names.length)return;const x=await (await fetch('/api/importar',{method:'POST',body:JSON.stringify({paths:r.names})})).json();alert(x.n+' item(ns) importado(s) em Legendas.')}
@@ -962,13 +995,17 @@ function Buscar-Nyaa([string]$Termo, [bool]$Packs = $true) {
     }
     # versoes V2 nunca entram na lista de episodios (o usuario nao quer V2)
     $semV2 = @($lista | Where-Object { -not ($_.t -match '(?i)\bv\d\b') })
-    # Pacotes "(Defunct)" e episodios soltos defunct so entram quando o arco
-    # nao tem nenhum episodio solto ativo (ex.: Romance Dawn 01-04 so existem
-    # no pack [1-7] Romance Dawn [1080p] (Defunct)).
+    # Pacotes "(Defunct)" nunca sao removidos por causa de episodio solto ativo:
+    # o usuario quer ver o pack (ex.: [1-7] Romance Dawn [1080p]) mesmo quando
+    # ha episodio solto do mesmo arco. Remove apenas episodios soltos defunct
+    # quando existe episodio solto ativo.
     $ativos = @($semV2 | Where-Object { -not $_.defunct })
     $soltoAtivo = @($ativos | Where-Object { -not $_.pack }).Count
-    if ($soltoAtivo -gt 0) { $lista = $ativos }
-    else { $lista = $semV2 }
+    if ($soltoAtivo -gt 0) {
+        $lista = @($semV2 | Where-Object { $_.pack -or -not $_.defunct })
+    } else {
+        $lista = $semV2
+    }
     $final = foreach ($g in ($lista | Group-Object k)) {
         $x = $g.Group | Sort-Object @{ e = 'seed'; Descending = $true }, @{ e = 'id'; Descending = $true } | Select-Object -First 1
         $st = 'novo'
@@ -1181,7 +1218,7 @@ $last = Get-Date; $seen = $false
                 $its = @()
                 foreach ($x in @($b.items)) {
                     $u = [string]$x.u
-                    if (-not ($u -like 'https://nyaa.si/download/*' -or $u -like 'magnet:?xt=*')) { continue }
+                    if (-not ($u -like 'https://nyaa.si/download/*' -or $u -like 'https://nyaa.si/view/*' -or $u -like 'magnet:?xt=*')) { continue }
                     $o = [pscustomobject]@{ t = [string]$x.t; u = $u; tf = ''; sel = ''; root = '' }
                     $tf = [string]$x.tf
                     if ($tf) {
