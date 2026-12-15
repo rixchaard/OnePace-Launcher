@@ -27,9 +27,24 @@ jobs:
           Install-Module -Name ps2exe -Scope CurrentUser -Force -AcceptLicense
 
       - name: Build .exe
+        shell: pwsh
         run: |
+          # Garante que scripts rodam
+          Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process -Force
+
           $modPath = (Get-Module -ListAvailable ps2exe).ModuleBase
-          & "$modPath\ps2exe.ps1" `
+          if (-not $modPath) {
+            Write-Error "ps2exe module not found!"
+            exit 1
+          }
+
+          $ps2exeScript = Join-Path $modPath "ps2exe.ps1"
+          if (-not (Test-Path $ps2exeScript)) {
+            Write-Error "ps2exe.ps1 not found at $ps2exeScript"
+            exit 1
+          }
+
+          & $ps2exeScript `
             -inputFile "OnePace-Launcher-Janela.ps1" `
             -outputFile "OnePace-Launcher.exe" `
             -noConsole `
@@ -39,8 +54,25 @@ jobs:
             -icon "icone.ico" `
             -requireAdmin
 
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            Write-Error "ps2exe failed with exit code $exitCode"
+            exit $exitCode
+          }
+
+      - name: Debug - verify .exe was created
+        shell: pwsh
+        run: |
+          ls -la OnePace-Launcher.exe
+          if (-not (Test-Path "OnePace-Launcher.exe")) {
+            Write-Error "OnePace-Launcher.exe was not created!"
+            exit 1
+          }
+          Write-Host "✓ Executable created successfully"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: OnePace-Launcher
           path: OnePace-Launcher.exe
