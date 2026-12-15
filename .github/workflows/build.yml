@@ -1,3 +1,4 @@
+
 name: Build & Release
 
 on:
@@ -17,11 +18,13 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install ps2exe
+        shell: pwsh
         run: |
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
           Install-Module -Name ps2exe -Scope CurrentUser -Force -AcceptLicense
@@ -31,23 +34,19 @@ jobs:
         run: |
           Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process -Force
 
-          $modPath = (Get-Module -ListAvailable ps2exe).ModuleBase
+          $modPath = (Get-Module -ListAvailable ps2exe |
+            Select-Object -First 1).ModuleBase
+
           if (-not $modPath) {
-            Write-Error "ps2exe module not found!"
-            exit 1
+            throw "ps2exe module not found!"
           }
 
           $ps2exeScript = Join-Path $modPath "ps2exe.ps1"
+
           if (-not (Test-Path $ps2exeScript)) {
-            Write-Error "ps2exe.ps1 not found at $ps2exeScript"
-            exit 1
+            throw "ps2exe.ps1 not found!"
           }
 
-          Write-Host "Using ps2exe at: $ps2exeScript"
-          Write-Host "Input file: OnePace-Launcher-Janela.ps1"
-          Write-Host "Icon file: icone.ico"
-
-          # Run ps2exe directly so output shows in the log
           & $ps2exeScript `
             -inputFile "OnePace-Launcher-Janela.ps1" `
             -outputFile "OnePace-Launcher.exe" `
@@ -58,27 +57,21 @@ jobs:
             -icon "icone.ico" `
             -requireAdmin
 
-          $ok = $?
-          if (-not $ok) {
-            Write-Error "ps2exe failed!"
-            exit 1
+          if (-not (Test-Path "OnePace-Launcher.exe")) {
+            throw "PS2EXE failed to create the executable!"
           }
 
-          Write-Host "ps2exe completed successfully"
+          Write-Host "Executable compiled successfully!"
 
-      - name: Debug - verify .exe was created
+      - name: Verify executable
         shell: pwsh
         run: |
-          ls -la OnePace-Launcher.exe
-          if (-not (Test-Path "OnePace-Launcher.exe")) {
-            Write-Error "OnePace-Launcher.exe was not created!"
-            exit 1
-          }
-          Write-Host "✓ Executable created successfully"
+          $exe = Get-Item "OnePace-Launcher.exe"
+          Write-Host "File: $($exe.Name)"
+          Write-Host "Size: $($exe.Length) bytes"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: OnePace-Launcher
           path: OnePace-Launcher.exe
@@ -87,6 +80,7 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+
     steps:
       - name: Download artifact
         uses: actions/download-artifact@v4
@@ -103,5 +97,4 @@ jobs:
           prerelease: false
           files: OnePace-Launcher.exe
           generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GITHUB_TOKEN }}
