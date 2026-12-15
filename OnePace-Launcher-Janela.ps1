@@ -726,7 +726,7 @@ if(q!='all'&&q!='best')l=l.filter(x=>x.pack||resOf(x.t)==+q);
 if(q!='all'){/* um item por episodio: maior resolução; empate = o mais novo no Nyaa (Arabasta e Alabasta contam como o mesmo) */
 const m=new Map();for(const x of l){if(x.pack)continue;const k=keyOf(x.t),b=m.get(k);if(!b||melhor(x,b))m.set(k,x)}l=l.filter(x=>x.pack||m.get(keyOf(x.t))===x)}
 if(q!='all'){/* packs: mesma regra de qualidade e sem repetir o que ja aparece como episodio solto */
-const an=x=>x.pack?nomeArco(x.t.replace(/\[[^\]]*\]/g,' ').replace(/\.mkv/ig,' ').replace(/\(defunct\)/ig,' ')):parseEp(x.t).arc;const solto=new Set(l.filter(x=>!x.pack).map(an));
+const an=x=>x.pack?nomeArco(x.t.replace(/\[[^\]]*\]/g,' ').replace(/\.mkv/ig,' ').replace(/\(defunct\)/ig,' ')):parseEp(x.t).arc;const solto=new Map();l.filter(x=>!x.pack).forEach(x=>{if(!x.defunct)solto.set(an(x),true)});
 if(q=='best'){const m=new Map();for(const x of l){if(!x.pack)continue;const k=an(x),b=m.get(k);if(!b||resOf(x.t)>resOf(b.t))m.set(k,x)}l=l.filter(x=>!x.pack||m.get(an(x))===x)}
 else l=l.filter(x=>!x.pack||!resOf(x.t)||resOf(x.t)==+q);
 l=l.filter(x=>!x.pack||!solto.has(an(x)))}
@@ -974,7 +974,7 @@ function Buscar-Nyaa([string]$Termo, [bool]$Packs = $true) {
         $st = 'novo'
         if ($locais -contains $x.t) { $st = 'ok' }
         elseif (@($locais | Where-Object { ($_ -replace '\[[0-9A-Fa-f]{8}\]', '' -replace '\.mkv$', '') -eq $x.k }).Count) { $st = 'pend' }
-        [pscustomobject]@{ t = $x.t; u = $x.u; sz = $x.sz; se = $x.se; k = $x.k; st = $st; pack = $x.pack }
+        [pscustomobject]@{ t = $x.t; u = $x.u; sz = $x.sz; se = $x.se; k = $x.k; st = $st; pack = $x.pack; defunct = $x.defunct }
     }
     return @($final)
 }
