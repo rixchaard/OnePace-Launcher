@@ -194,8 +194,15 @@ function Juntar-Legendas {
             Write-Host ("Juntando: {0}  ->  {1}" -f $leg.Name, $v.Name)
 
             # Primeira legenda que o video ja tem (a original em ingles), se houver
-            $sid = & ffprobe -v error -select_streams s:0 -show_entries stream=index -of csv=p=0 $v.FullName 2>$null |
-                Select-Object -First 1
+            $sid = $null
+            $infoSubs = Get-SubsInfo 'ffprobe' $v.FullName
+            if ($infoSubs) {
+                $orig = @($infoSubs | Where-Object { -not $_.pt }) | Select-Object -First 1
+                if ($orig) { $sid = $orig.idx }
+            } else {
+                $sid = & ffprobe -v error -select_streams s:0 -show_entries stream=index -of csv=p=0 $v.FullName 2>$null |
+                    Select-Object -First 1
+            }
 
             $saida  = Join-Path $tmpDir $v.Name
             $mkArgs = @('-o', $saida)
@@ -248,6 +255,34 @@ function Juntar-Legendas {
 # ------------------------------------------------------------
 #  Requisitos e downloads
 # ------------------------------------------------------------
+function Test-SubPTBR {
+    param($Lang, $Title)
+    $l = ([string]$Lang).Trim().ToLower(); $t = ([string]$Title).Trim().ToLower()
+    # Portugues de Portugal nao conta
+    if ($l -match '^(pt-pt|ptp|pt_pt)$' -or $t -match 'portugal|pt-pt|europe') { return $false }
+    if ($l -match '^(pt-br|pt_br|ptb|pob)$') { return $true }
+    if ($t -match 'pt-?br|brazil|brasil|portugu') { return $true }
+    if ($l -match '^(por|pt)$') { return $true }
+    return $false
+}
+
+# Retorna $null se o ffprobe falhar; senao, a lista de legendas embutidas (idx, lang, title, pt).
+function Get-SubsInfo {
+    param([string]$Ffprobe, [string]$Arquivo)
+    try {
+        $json = (& $Ffprobe -v error -select_streams s -show_entries 'stream=index:stream_tags=language,title' -of json $Arquivo 2>$null) -join ''
+        if (-not $json) { return $null }
+        $o = $json | ConvertFrom-Json
+        $lista = @()
+        foreach ($s in @($o.streams)) {
+            $lang = ''; $tit = ''
+            if ($s.tags) { $lang = [string]$s.tags.language; $tit = [string]$s.tags.title }
+            $lista += [pscustomobject]@{ idx = [int]$s.index; lang = $lang; title = $tit; pt = (Test-SubPTBR $lang $tit) }
+        }
+        return ,$lista
+    } catch { return $null }
+}
+
 function Test-Elevado {
     try {
         $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -260,7 +295,7 @@ function Test-Elevado {
 # do usuario, via tarefa agendada de privilegio limitado. O codigo de saida
 # fica em $global:CodigoWingetNE (nao usa return porque Write-Host emite saida).
 function Invoke-WingetNaoElevado {
-    param([string]$WingetPath, [string]$Id, [string]$Escopo = 'user')
+    param([string]$WingetPath, [string]$Id, [string]$Escopo = 'user', [string[]]$Arquivos = @())
     $global:CodigoWingetNE = -1
     $tag = [guid]::NewGuid().ToString('N')
     $log = Join-Path $env:TEMP ('onepace_winget_' + $tag + '.log')
@@ -287,6 +322,8 @@ function Invoke-WingetNaoElevado {
         $impressas = 0
         $progresso = ''
         $ultimoAviso = $inicio
+        $ultimaLinha = $inicio
+        $achouEm = $null
         while (-not $pronto -and (Get-Date) -lt $limite) {
             Start-Sleep -Seconds 2
             $texto = ''
@@ -313,10 +350,24 @@ function Invoke-WingetNaoElevado {
                     if ($l -match '^[\s\-\\|/]*$') { continue }
                     Write-Host ('  ' + $l)
                     $ultimoAviso = Get-Date
+                    $ultimaLinha = Get-Date
                 }
                 if ($completas -gt $impressas) { $impressas = $completas }
             }
-            if (-not $pronto -and ((Get-Date) - $ultimoAviso).TotalSeconds -ge 10) {
+            # Alguns pacotes (ex.: aria2) terminam a instalacao mas o WinGet nao devolve o codigo de saida.
+            # Se todos os executaveis ja existem e o log parou de andar, considera concluido.
+            if (-not $pronto -and $Arquivos.Count -gt 0 -and ((Get-Date) - $inicio).TotalSeconds -ge 6) {
+                $faltaAlgum = (@($Arquivos | Where-Object { -not (Find-Tool $_) }).Count -gt 0)
+                if ($faltaAlgum) { $achouEm = $null }
+                elseif (-not $achouEm) { $achouEm = Get-Date }
+                elseif (((Get-Date) - $achouEm).TotalSeconds -ge 8 -and ((Get-Date) - $ultimaLinha).TotalSeconds -ge 8) {
+                    Write-Host '  [OK] O WinGet concluiu a instalacao (executaveis encontrados).' -ForegroundColor Green
+                    $global:CodigoWingetNE = 0
+                    $pronto = $true
+                    Stop-ScheduledTask -TaskName $tarefa -ErrorAction SilentlyContinue
+                }
+            }
+            if (-not $pronto -and ((Get-Date) - $ultimoAviso).TotalSeconds -ge 30) {
                 $seg = [int]((Get-Date) - $inicio).TotalSeconds
                 $msg = '  ... aguardando o WinGet (' + $seg + 's)'
                 if ($progresso) { $msg += ' - ' + $progresso }
@@ -366,7 +417,7 @@ function Instalar-Requisitos {
         if ($elevado) {
             if ($escopoUsuario) {
                 Write-Host '  Executando como administrador: rodando o WinGet sem elevacao...'
-                Invoke-WingetNaoElevado $wingetPath $pacote.Id 'user'
+                Invoke-WingetNaoElevado $wingetPath $pacote.Id 'user' $pacote.Arquivos
                 $codigo = $global:CodigoWingetNE
             } else {
                 & $wingetPath install --id $pacote.Id -e --accept-package-agreements --accept-source-agreements
@@ -374,7 +425,7 @@ function Instalar-Requisitos {
                 Update-Path
                 if (@($pacote.Arquivos | Where-Object { -not (Find-Tool $_) }).Count -gt 0) {
                     Write-Host '  Nova tentativa: rodando o WinGet sem elevacao...'
-                    Invoke-WingetNaoElevado $wingetPath $pacote.Id ''
+                    Invoke-WingetNaoElevado $wingetPath $pacote.Id '' $pacote.Arquivos
                     $codigo = $global:CodigoWingetNE
                 }
             }
@@ -691,24 +742,54 @@ if (Test-Path -LiteralPath $cacheFile) {
     try { foreach ($pr in (Get-Content -LiteralPath $cacheFile -Raw | ConvertFrom-Json).PSObject.Properties) { $script:CachePT[$pr.Name] = [bool]$pr.Value } } catch {}
 }
 
+function Test-SubPTBR {
+    param($Lang, $Title)
+    $l = ([string]$Lang).Trim().ToLower(); $t = ([string]$Title).Trim().ToLower()
+    # Portugues de Portugal nao conta
+    if ($l -match '^(pt-pt|ptp|pt_pt)$' -or $t -match 'portugal|pt-pt|europe') { return $false }
+    if ($l -match '^(pt-br|pt_br|ptb|pob)$') { return $true }
+    if ($t -match 'pt-?br|brazil|brasil|portugu') { return $true }
+    if ($l -match '^(por|pt)$') { return $true }
+    return $false
+}
+
+# Retorna $null se o ffprobe falhar; senao, a lista de legendas embutidas (idx, lang, title, pt).
+function Get-SubsInfo {
+    param([string]$Ffprobe, [string]$Arquivo)
+    try {
+        $json = (& $Ffprobe -v error -select_streams s -show_entries 'stream=index:stream_tags=language,title' -of json $Arquivo 2>$null) -join ''
+        if (-not $json) { return $null }
+        $o = $json | ConvertFrom-Json
+        $lista = @()
+        foreach ($s in @($o.streams)) {
+            $lang = ''; $tit = ''
+            if ($s.tags) { $lang = [string]$s.tags.language; $tit = [string]$s.tags.title }
+            $lista += [pscustomobject]@{ idx = [int]$s.index; lang = $lang; title = $tit; pt = (Test-SubPTBR $lang $tit) }
+        }
+        return ,$lista
+    } catch { return $null }
+}
+
 function Get-Episodios {
     $ass = @(); $pl = Join-Path $base 'Legendas'
     if (Test-Path -LiteralPath $pl) { $ass = @(Get-ChildItem -LiteralPath $pl -Recurse -File | Where-Object { $_.Extension -eq '.ass' }) }
     $r = @(); $novo = @{}; $mudou = $false; $sondados = 0; $resto = 0
     foreach ($v in @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' } | Sort-Object Name)) {
-        $k = $v.Name + '|' + $v.Length + '|' + $v.LastWriteTimeUtc.Ticks
+        $k = 'v2|' + $v.Name + '|' + $v.Length + '|' + $v.LastWriteTimeUtc.Ticks
         if (-not $script:CachePT.ContainsKey($k)) {
             if ($sondados -ge 4) { $resto++; $r += [pscustomobject]@{ n = $v.Name; s = 'chk' }; continue }
             $sondados++
             $ffprobe = Find-Tool-Local 'ffprobe.exe'
             if ($ffprobe) {
-                $t = @(& $ffprobe -v error -select_streams s -show_entries stream_tags=title -of csv=p=0 $v.FullName 2>$null)
-                $script:CachePT[$k] = [bool]($t -contains 'PT-BR')
+                $info = Get-SubsInfo $ffprobe $v.FullName
+                if ($null -ne $info) {
+                    $script:CachePT[$k] = (@($info | Where-Object { $_.pt }).Count -gt 0)
+                    $mudou = $true
+                }
             }
-            # Sem ffprobe, nao grava falso no cache: apos instalar, a analise sera refeita.
-            $mudou = $true
+            # Sem ffprobe (ou se a leitura falhar), nao grava no cache: a analise sera refeita depois.
         }
-        $novo[$k] = $script:CachePT[$k]
+        $novo[$k] = [bool]$script:CachePT[$k]
         $a = @($ass | Where-Object { $v.Name.Contains(' ' + $_.BaseName + ' [') }).Count -gt 0
         $s = if ($novo[$k]) { 'ok' } elseif ($a) { 'pend' } else { 'nosub' }
         $r += [pscustomobject]@{ n = $v.Name; s = $s }
