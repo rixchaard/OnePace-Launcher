@@ -1,4 +1,34 @@
 
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versão (ex: v1.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ps2exe
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name ps2exe -Scope CurrentUser -Force -AcceptLicense
+
       - name: Build .exe
         shell: pwsh
         run: |
@@ -6,16 +36,12 @@
 
           Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process -Force
 
-          # Converte a versão do Release para o formato aceito pelo PS2EXE
           $releaseVersion = "${{ github.event.inputs.version || github.ref_name }}"
           $exeVersion = $releaseVersion -replace '^v\.?', ''
 
           if ($exeVersion -notmatch '^\d+(\.\d+){0,3}$') {
             throw "Invalid executable version: $exeVersion"
           }
-
-          Write-Host "Release version: $releaseVersion"
-          Write-Host "Executable version: $exeVersion"
 
           $modPath = (Get-Module -ListAvailable ps2exe |
             Select-Object -First 1).ModuleBase
@@ -46,3 +72,33 @@
 
           $exe = Get-Item "OnePace-Launcher.exe"
           Write-Host "SUCCESS: $($exe.Name) - $($exe.Length) bytes"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnePace-Launcher
+          path: OnePace-Launcher.exe
+          retention-days: 30
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: OnePace-Launcher
+          path: .
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: One Pace Launcher ${{ github.event.inputs.version || github.ref_name }}
+          tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          draft: false
+          prerelease: false
+          files: OnePace-Launcher.exe
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
