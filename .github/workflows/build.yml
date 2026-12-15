@@ -1,6 +1,9 @@
 name: Build & Release
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
@@ -32,12 +35,12 @@ jobs:
         run: |
           $modPath = (Get-Module -ListAvailable ps2exe).ModuleBase
           & "$modPath\ps2exe.ps1" `
-            -inputFile "OnePace-Launcher-Janela-teste.ps1" `
+            -inputFile "OnePace-Launcher-Janela.ps1" `
             -outputFile "OnePace-Launcher.exe" `
             -noConsole `
             -title "One Pace Launcher" `
             -description "Launcher One Pace com legendas PT-BR" `
-            -version "${{ github.event.inputs.version }}" `
+            -version "${{ github.event.inputs.version || github.ref_name }}" `
             -icon "icone.ico" `
             -requireAdmin
 
@@ -61,8 +64,8 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          name: One Pace Launcher ${{ github.event.inputs.version }}
-          tag_name: ${{ github.event.inputs.version }}
+          name: One Pace Launcher ${{ github.event.inputs.version || github.ref_name }}
+          tag_name: ${{ github.event.inputs.version || github.ref_name }}
           draft: false
           prerelease: false
           files: OnePace-Launcher.exe

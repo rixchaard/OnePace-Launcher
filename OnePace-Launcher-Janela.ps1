@@ -9,11 +9,11 @@ if (Test-Path -LiteralPath (Join-Path $base 'Episodios')) { $pastaVideos = Join-
 
 $Funcoes = @'
 function Write-Host {
-    param([Parameter(ValueFromRemainingArguments = $true)]$Objects, $ForegroundColor, $BackgroundColor, [switch]$NoNewline)
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Position = 0, ValueFromRemainingArguments = $true)]$Objects, $ForegroundColor, $BackgroundColor, [switch]$NoNewline, $Separator)
     Write-Output ("{0}|{1}" -f $ForegroundColor, ($Objects -join ' '))
 }
 $mkvDirPadrao = 'C:\Program Files\MKVToolNix'
-$vlcExe       = 'C:\Program Files\VideoLAN\VLC\vlc.exe'
 
 # Fontes arabes: nao servem para legenda em portugues, nao entram na pasta Fontes
 $ignorar = @(
@@ -31,11 +31,6 @@ function Find-Tool {
     return $null
 }
 
-function Pausar {
-    Write-Host ''
-    [void](Read-Host 'Pressione Enter para voltar ao menu')
-}
-
 # ------------------------------------------------------------
 #  Fontes
 # ------------------------------------------------------------
@@ -45,7 +40,7 @@ function Atualizar-Fontes {
     $mkvmerge   = Find-Tool 'mkvmerge.exe'
     $mkvextract = Find-Tool 'mkvextract.exe'
     if (-not $mkvmerge -or -not $mkvextract) {
-        Write-Host '[ERRO] MKVToolNix nao encontrado. Use a opcao 7 do menu.' -ForegroundColor Red
+        Write-Host '[ERRO] MKVToolNix nao encontrado. Use Instalar requisitos (aba Inicio).' -ForegroundColor Red
         return
     }
     $destino = Join-Path $base 'Fontes'
@@ -96,11 +91,11 @@ function Juntar-Legendas {
     Write-Host '=== Juntando legendas ===' -ForegroundColor Cyan
     $mkvmerge = Find-Tool 'mkvmerge.exe'
     if (-not $mkvmerge) {
-        Write-Host '[ERRO] mkvmerge nao encontrado. Use a opcao 7 do menu.' -ForegroundColor Red
+        Write-Host '[ERRO] mkvmerge nao encontrado. Use Instalar requisitos (aba Inicio).' -ForegroundColor Red
         return
     }
     if (-not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-        Write-Host '[ERRO] ffprobe nao encontrado. Use a opcao 7 do menu e abra o programa de novo.' -ForegroundColor Red
+        Write-Host '[ERRO] ffprobe nao encontrado. Use Instalar requisitos (aba Inicio) e abra o programa de novo.' -ForegroundColor Red
         return
     }
     $pastaLeg = Join-Path $base 'Legendas'
@@ -197,63 +192,8 @@ function Juntar-Legendas {
 }
 
 # ------------------------------------------------------------
-#  Status
+#  Requisitos e downloads
 # ------------------------------------------------------------
-function Mostrar-Status {
-    Write-Host ''
-    Write-Host '=== Status dos episodios ===' -ForegroundColor Cyan
-    if (-not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-        Write-Host '[ERRO] ffprobe nao encontrado. Use a opcao 7 do menu.' -ForegroundColor Red
-        return
-    }
-    $pastaLeg = Join-Path $base 'Legendas'
-    $ass = @()
-    if (Test-Path -LiteralPath $pastaLeg) {
-        $ass = @(Get-ChildItem -LiteralPath $pastaLeg -Recurse -File | Where-Object { $_.Extension -eq '.ass' })
-    }
-    $videos = @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' } | Sort-Object Name)
-
-    $ok = 0; $pronto = 0; $sem = 0
-    foreach ($v in $videos) {
-        $titulos = @(& ffprobe -v error -select_streams s -show_entries stream_tags=title -of csv=p=0 $v.FullName 2>$null)
-        $tem    = $titulos -contains 'PT-BR'
-        $temAss = @($ass | Where-Object { $v.Name.Contains(' ' + $_.BaseName + ' [') }).Count -gt 0
-        if ($tem) {
-            $ok++;     $cor = 'Green';  $txt = 'OK (PT-BR embutida)'
-        } elseif ($temAss) {
-            $pronto++; $cor = 'Yellow'; $txt = 'Falta juntar (.ass encontrada)'
-        } else {
-            $sem++;    $cor = 'Red';    $txt = 'Sem .ass correspondente'
-        }
-        Write-Host ("{0,-62} {1}" -f $v.Name, $txt) -ForegroundColor $cor
-    }
-
-    $orfas = @($ass | Where-Object {
-        $a = $_
-        -not ($videos | Where-Object { $_.Name.Contains(' ' + $a.BaseName + ' [') })
-    })
-
-    Write-Host ''
-    Write-Host ("Com legenda: {0} | Falta juntar: {1} | Sem .ass: {2}" -f $ok, $pronto, $sem)
-    Write-Host ("Legendas .ass sem video baixado: {0}" -f $orfas.Count)
-    if ($pronto -gt 0) {
-        Write-Host 'Dica: use a opcao 2 do menu para juntar os que faltam.' -ForegroundColor Yellow
-    }
-}
-
-# ------------------------------------------------------------
-#  VLC e requisitos
-# ------------------------------------------------------------
-function Abrir-VLC {
-    if (-not (Test-Path -LiteralPath $vlcExe)) {
-        Write-Host ''
-        Write-Host ("[ERRO] VLC nao encontrado em: " + $vlcExe) -ForegroundColor Red
-        Pausar
-        return
-    }
-    Start-Process -FilePath $vlcExe -ArgumentList ('"' + $pastaVideos + '"')
-}
-
 function Instalar-Requisitos {
     Write-Host ''
     Write-Host '=== Instalando requisitos ===' -ForegroundColor Cyan
@@ -267,24 +207,51 @@ function Instalar-Requisitos {
     Write-Host ''
     Write-Host 'Pronto. Feche este programa e abra de novo para o Windows enxergar o ffprobe.' -ForegroundColor Green
 }
+function Mover-Pack {
+    # Torrent de pack cria uma pasta com os episodios dentro: traz os .mkv para a pasta dos videos.
+    param([string]$Root = '', [datetime]$Desde = [datetime]::MinValue)
+    $ignorarPastas = @('Legendas', 'Fontes', 'Capas', 'temp_mux', 'Fontes_tmp')
+    $pastas = @()
+    if ($Root) {
+        $d = Join-Path $pastaVideos $Root
+        if (Test-Path -LiteralPath $d) { $pastas += Get-Item -LiteralPath $d }
+    } else {
+        $pastas = @(Get-ChildItem -LiteralPath $pastaVideos -Directory | Where-Object { $_.LastWriteTime -ge $Desde -and $ignorarPastas -notcontains $_.Name })
+    }
+    foreach ($d in $pastas) {
+        $movidos = 0
+        foreach ($f in @(Get-ChildItem -LiteralPath $d.FullName -Recurse -File | Where-Object { $_.Extension -eq '.mkv' })) {
+            $dest = Join-Path $pastaVideos $f.Name
+            if (Test-Path -LiteralPath $dest) { Write-Host ("[AVISO] Ja existe, mantido: " + $f.Name) -ForegroundColor DarkYellow; continue }
+            [System.IO.File]::Move($f.FullName, $dest); $movidos++
+        }
+        if ($movidos -gt 0) {
+            Write-Host ("Pack: {0} episodio(s) movido(s) da pasta '{1}'" -f $movidos, $d.Name) -ForegroundColor Cyan
+            if (@(Get-ChildItem -LiteralPath $d.FullName -Recurse -File).Count -eq 0) { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+}
+
 function Baixar-Episodios {
+    # Itens: t (titulo), u (torrent/magnet), tf (.torrent local, opcional), sel (indices "1,3,5", opcional), root (pasta do pack, opcional)
     param($Itens)
     Write-Host ''
     Write-Host '=== Baixando episodios ===' -ForegroundColor Cyan
     $aria = Find-Tool 'aria2c.exe'
-    if (-not $aria) { Write-Host '[ERRO] aria2 nao encontrado. Use Instalar requisitos.' -ForegroundColor Red; return }
-    $lista = @($Itens); $n = 0; $ok = 0
+    if (-not $aria) { Write-Host '[ERRO] aria2 nao encontrado. Use Instalar requisitos (aba Inicio).' -ForegroundColor Red; return }
+    $lista = @($Itens); $n = 0; $ok = 0; $inicio = (Get-Date).AddSeconds(-5)
     foreach ($it in $lista) {
         $n++
         Write-Host ("[{0}/{1}] {2}" -f $n, $lista.Count, $it.t)
-        & $aria "--dir=$pastaVideos" --seed-time=0 --follow-torrent=mem --file-allocation=none --allow-overwrite=true --auto-file-renaming=false --summary-interval=2 --console-log-level=warn $it.u
-        if ($LASTEXITCODE -eq 0) { $ok++ } else { Write-Host ("[ERRO] Falhou: " + $it.t) -ForegroundColor Red }
+        $alvo = $it.u; if ($it.tf) { $alvo = $it.tf }
+        $extra = @(); if ($it.sel) { $extra += ('--select-file=' + $it.sel); Write-Host ('Episodios escolhidos do pack: ' + $it.sel) }
+        & $aria "--dir=$pastaVideos" --seed-time=0 --follow-torrent=mem --file-allocation=none --allow-overwrite=true --auto-file-renaming=false --summary-interval=2 --console-log-level=warn @extra $alvo
+        if ($LASTEXITCODE -eq 0) { $ok++; Mover-Pack -Root ([string]$it.root) -Desde $inicio }
+        else { Write-Host ("[ERRO] Falhou: " + $it.t) -ForegroundColor Red }
     }
     Write-Host ''
     Write-Host ("Baixados: {0} de {1}. Agora use Episodios novos para juntar as legendas." -f $ok, $n) -ForegroundColor Green
 }
-
-function Pausar { }
 '@
 
 $Html = @'
@@ -311,11 +278,29 @@ pre{background:#0a0a0a;border:1px solid #222;border-radius:8px;padding:14px;heig
 .dot{width:8px;height:8px;border-radius:50%;background:#555}.dot.run{background:#ff7a1a}.page{display:none}.page.on{display:block}
 
 :root{color-scheme:dark}.nw{background:#12263a;color:#60a5fa}.tools2{display:flex;gap:10px;align-items:center;margin-bottom:14px}#bq{flex:1;width:auto}.chkl{color:#aaa;display:flex;gap:6px;align-items:center}a.b{text-decoration:none;display:inline-block}.ep small{color:#777}.ep input{margin-right:8px}.b.done{background:#12301c;color:#4ade80;opacity:1}.chk{background:#222;color:#aaa}
+nav button{display:flex;align-items:center;gap:11px}nav svg,.play svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.play{display:flex;align-items:center;gap:8px;white-space:nowrap}.play:disabled{opacity:.4;cursor:default}.play:disabled:hover{background:#ff7a1a}#st{white-space:nowrap;font-weight:600}.dim{color:#777;font-size:12px;white-space:nowrap}
+input[type=checkbox]{width:16px;height:16px;padding:0;accent-color:#ff7a1a;flex:none;cursor:pointer}.ep label,label.ep{cursor:pointer}.ep>span:first-child{display:flex;align-items:center}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:18px;margin-top:10px;align-items:stretch}
+.card{all:unset;box-sizing:border-box;cursor:pointer;background:#161616;border-radius:14px;overflow:hidden;display:flex;flex-direction:column;transition:.18s;box-shadow:0 2px 10px #0006;position:relative}
+.card:hover{transform:translateY(-4px);box-shadow:0 8px 22px #000a,0 0 0 2px #ff7a1a}.card:focus-visible{outline:2px solid #ff7a1a}
+.cv{aspect-ratio:5/7;width:100%;position:relative;background:linear-gradient(160deg,#2a1a10,#141414);display:flex;align-items:center;justify-content:center;font:italic 800 64px 'Segoe UI';color:#ff7a1a44;overflow:hidden}
+.cv.ph::after{content:attr(data-n)}.cv img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center top;display:block}
+.head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}.hbtn{display:flex;gap:8px;padding-top:6px;flex:none}
+.gb{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;gap:7px;background:#1a1a1a;border:1px solid #2a2a2a;color:#ccc;border-radius:8px;padding:8px 13px;font-weight:600;font-size:13px}.gb:hover{border-color:#ff7a1a;color:#fff}.gb:disabled{opacity:.4;cursor:default}.gb svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.seg{display:inline-flex;background:#1a1a1a;border:1px solid #2a2a2a;border-radius:8px;overflow:hidden}.seg button{all:unset;cursor:pointer;padding:8px 13px;font-weight:600;font-size:13px;color:#aaa}.seg button+button{border-left:1px solid #2a2a2a}.seg button:hover{background:#242424;color:#fff}
+.grp{margin-bottom:4px}.grp>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px;padding:12px 4px;font-weight:700;font-size:15px;position:sticky;top:0;background:#0d0d0d;z-index:1;border-bottom:1px solid #222}.grp>summary::-webkit-details-marker{display:none}.grp>summary::before{content:'\25B8';color:#ff7a1a;transition:.15s;display:inline-block}.grp[open]>summary::before{transform:rotate(90deg)}.grp small{color:#777;font-weight:600;font-size:12px}
+.filt{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:14px}.filt .chips{margin:0}.chip2 b{opacity:.6;margin-left:7px;font-weight:600}
+.ct{font-weight:700;font-size:15px;line-height:1.25;text-align:center;box-sizing:border-box;height:64px;flex:none;padding:0 10px;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.cc{position:absolute;top:8px;right:8px;background:#000c;color:#aaa;font-size:11px;font-weight:700;padding:3px 9px;border-radius:99px}.cc.has{background:#12301c;color:#4ade80}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 14px}.chip2{all:unset;cursor:pointer;background:#1c1c1c;color:#ccc;border:1px solid #2a2a2a;border-radius:99px;padding:6px 14px;font-weight:600;font-size:13px}.chip2:hover{border-color:#ff7a1a;color:#fff}.chip2.on{background:#ff7a1a;color:#000;border-color:#ff7a1a}
+.ep{align-items:center}.ep>span:last-child{display:flex;align-items:center;gap:8px;white-space:nowrap}.ep.in{padding-left:26px}.pkh{font-weight:700;border-top:1px solid #333;padding-top:14px;margin-top:6px}.pkh svg{width:16px;height:16px;margin-right:8px;fill:none;stroke:#ff7a1a;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}.pkm{padding:8px 26px;color:#777;font-size:12px}
+.atool{position:sticky;top:0;z-index:2;background:#0d0d0d;padding:14px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}.atool h2{flex:1;font-size:20px;min-width:120px}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{background:#2a2a2a;border-radius:10px;border:2px solid #0d0d0d}::-webkit-scrollbar-thumb:hover{background:#ff7a1a}::-webkit-scrollbar-corner{background:transparent}
 </style></head><body><div class="wrap">
 <aside><div class="logo">ONE PACE</div><div class="tag">LEGENDAS PT-BR</div><nav>
-<button data-p="home" class="on" onclick="go('home')">▶ Início</button><button data-p="eps" onclick="go('eps')">Episódios</button><button data-p="dl" onclick="go('dl')">Baixar</button><button data-p="con" onclick="go('con')">Console</button></nav></aside>
+<button data-p="home" class="on" onclick="go('home')"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></svg>Início</button><button data-p="eps" onclick="go('eps')"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 12h4M3 16h4M17 8h4M17 12h4M17 16h4"/></svg>Episódios</button><button data-p="dl" onclick="go('dl')"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></svg>Baixar</button><button data-p="con" onclick="go('con')"><svg viewBox="0 0 24 24"><path d="m4 7 5 5-5 5"/><path d="M12 18h8"/></svg>Console</button></nav></aside>
 <main><div class="pages">
 <div class="page on" id="home"><h1>Início</h1><div class="sub">Legendas, fontes e episódios novos num lugar só.</div>
 <div class="stats"><div class="stat"><small>EPISÓDIOS</small><b id="s1">–</b></div><div class="stat"><small>COM PT-BR</small><b id="s2">–</b></div><div class="stat"><small>FALTA JUNTAR</small><b id="s3">–</b></div><div class="stat"><small>FONTES</small><b id="s4">–</b></div></div>
@@ -324,40 +309,177 @@ pre{background:#0a0a0a;border:1px solid #222;border-radius:8px;padding:14px;heig
 <div class="row"><div>Escolher episódios<p>Abre a janela do Windows para escolher os arquivos.</p></div><button class="b act" onclick="abrir()">Escolher...</button></div>
 <div class="row"><div>Atualizar fontes<p>Copia para a pasta Fontes as fontes dos vídeos novos.</p></div><button class="b act" onclick="run('fontes')">Atualizar</button></div>
 <div class="row"><div>Instalar requisitos<p id="reqp">FFmpeg, MKVToolNix e aria2, via winget.</p></div><button class="b g" id="reqbtn" onclick="run('req')">Instalar</button></div></div>
-<div class="page" id="eps"><h1>Episódios</h1><div class="sub">Verde: já tem PT-BR. Amarelo: falta juntar. Vermelho: sem .ass.</div><div id="list">Carregando...</div></div>
-<div class="page" id="dl"><h1>Baixar</h1><div class="sub">Busca os episódios no Nyaa e baixa direto para a pasta dos vídeos.</div>
-<div class="tools2"><input id="bq" placeholder="Arco, ex: onigashima" onkeydown="if(event.key=='Enter')buscar()"><label class="chkl"><input type="checkbox" id="bext" checked> Extended</label><button class="b" onclick="buscar()">Buscar</button></div>
-<div id="bres"></div>
-<div class="row" id="bfoot" style="display:none"><span id="bsel">0 selecionado(s)</span><span><button class="b g" onclick="bmarcar()">Marcar os novos</button> <button class="b" id="bgo" onclick="baixar()">Baixar</button></span></div>
-<div class="row"><div>Legendas<p>Baixe a pasta do arco no site e importe aqui o .zip (ou os .ass).</p></div><span><a class="b g" href="https://onepaceptbr.github.io/" target="_blank">Abrir site</a> <button class="b g act" onclick="impLeg()">Importar...</button></span></div></div>
+<div class="page" id="eps"><h1>Episódios</h1><div class="sub">Filtre pelo status da legenda de cada episódio.</div><div class="filt"><div class="chips" id="fchips"></div><input id="eq" style="margin-left:auto" placeholder="Buscar episódio..." oninput="drawList()"><button class="gb" onclick="colapsa()" title="Recolher ou expandir todos os arcos">Recolher tudo</button></div><div id="list">Carregando...</div></div>
+<div class="page" id="dl"><div class="head"><div><h1>Baixar</h1><div class="sub">Busca os episódios no Nyaa e baixa direto para a pasta dos vídeos.</div></div><div class="hbtn"><a class="gb" href="https://onepaceptbr.github.io/" target="_blank" title="Abrir o site das legendas PT-BR"><svg viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>Legendas</a><button class="gb act" onclick="impLeg()" title="Importar legendas (.zip ou .ass)"><svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 12v6M9 15h6"/></svg>Importar</button></div></div>
+<div id="dcards"><div class="tools2"><input id="bq" style="flex:1;width:auto" placeholder="Buscar por nome, ou colar link do Nyaa / magnet..." onkeydown="if(event.key=='Enter')buscarTxt()"><button class="b g" onclick="buscarTxt()">Buscar</button></div><div class="cards" id="cgrid"></div></div>
+<div id="dsaga" style="display:none"><div class="atool"><button class="b g" onclick="viewSet('sagas')">← Sagas</button><h2 id="stit"></h2><button class="gb" onclick="sagaTodas()" title="Buscar todos os arcos desta saga de uma vez">Saga inteira</button></div><div class="cards" id="agrid"></div></div>
+<div id="darc" style="display:none"><div class="atool"><button class="b g" onclick="voltar()">← Voltar</button><h2 id="atit"></h2><span class="dim" id="bsel"></span><label class="chkl"><input type="checkbox" id="bext" checked onchange="filtra();bmarcar()"> Extended</label><select id="bqual" onchange="filtra();bmarcar()" title="Qualidade do vídeo"><option value="best">Melhor qualidade</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="all">Todas</option></select><div class="seg" title="Shift+clique marca um intervalo"><button onclick="marcar('novo')">Novos</button><button onclick="marcar('all')">Todos</button><button onclick="marcar('none')">Limpar</button></div></div><div id="bres"></div></div>
+</div>
 <div class="page" id="con"><h1>Console</h1><div class="sub">Saída das tarefas.</div><pre id="log"></pre></div></div></main></div>
-<div class="bar"><span class="dot" id="dot"></span><span id="st">Pronto</span><span id="er" style="color:#f87171;font-size:12px"></span><div class="prog"><i id="pg"></i></div><button class="b g" id="stop" style="display:none" onclick="api('/api/stop')">Parar</button><button class="play" onclick="assistir()">▶ ASSISTIR</button></div>
+<div class="bar"><span class="dot" id="dot"></span><span id="st">Pronto</span><span class="dim" id="st2"></span><span id="er" style="color:#f87171;font-size:12px"></span><div class="prog"><i id="pg"></i></div><button class="b g" id="stop" style="display:none" onclick="api('/api/stop')">Parar</button><button class="play" id="play">▶ ASSISTIR</button></div>
 <script>
-const $=s=>document.querySelector(s);let from=0,busy=false,EPS=[],info='',BR=[];const T={ok:'PT-BR embutida',pend:'Falta juntar',nosub:'Sem .ass',chk:'Verificando...'};
+const $=s=>document.querySelector(s);
+let from=0,busy=false,EPS=[],info='',det='',BR=[],ALL=[],SEL=new Set(),PK={},LAST=-1,BT=0,CUR=-1,CAPAS={},capasOk=false,loading=false;
+const asArr=v=>Array.isArray(v)?v:(v?[v]:[]);
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+const A=(k,n,q,img,im)=>({k,n,q:q||n,img,im});
+const SAGAS=[
+{s:'eastblue',n:'Saga 1 - East Blue',a:[A('1','Romance Dawn'),A('2','Orange Town'),A('3','Syrup Village'),A('4','Gaimon'),A('5','Baratie'),A('6','Arlong Park'),A('6.5',"Buggy's Crew",'Buggy',"The Adventures of Buggy's Crew"),A('7','Loguetown')]},
+{s:'arabasta',n:'Saga 2 - Alabasta',a:[A('8','Reverse Mountain'),A('9','Whisky Peak','Whisky Peak|Whiskey Peak'),A('9.5','Koby-Meppo','Koby-Meppo|Koby Meppo','The Trials of Koby-Meppo'),A('10','Little Garden'),A('11','Drum Island'),A('12','Alabasta','Arabasta|Alabasta','Alabasta')]},
+{s:'skypiea',n:'Saga 3 - Skypiea',a:[A('13','Jaya'),A('14','Skypiea')]},
+{s:'waterseven',n:'Saga 4 - Water Seven',a:[A('15','Long Ring Long Land'),A('16','Water Seven','Water Seven|Water 7','Water Seven'),A('17','Enies Lobby'),A('18','Post-Enies Lobby')]},
+{s:'thrillerbark',n:'Saga 5 - Thriller Bark',a:[A('19','Thriller Bark')]},
+{s:'marineford',n:'Saga 6 - Marineford',a:[A('20','Sabaody Archipelago'),A('21','Amazon Lily'),A('22','Impel Down'),A('22.5','Straw Hats','Straw Hats','The Adventures of the Straw Hats'),A('23','Marineford'),A('24','Post-War')]},
+{s:'fishmanisland',n:'Saga 7 - Fishman Island',a:[A('25','Return to Sabaody'),A('26','Fish-Man Island','Fish-Man|Fishman','Fishman Island')]},
+{s:'dressrosa',n:'Saga 8 - Dressrosa',a:[A('27','Punk Hazard'),A('28','Dressrosa')]},
+{s:'wholecake',n:'Saga 9 - Whole Cake Island',a:[A('29','Zou'),A('30','Whole Cake Island'),A('30.5',"Wapol's Hurrah",'Wapol','Wapol\'s Omnivorous Hurrah'),A('31','Reverie','Levely|Reverie')]},
+{s:'wano',n:'Saga 10 - Wano',a:[A('32','Wano'),A('32b','Onigashima',null,null,['onigashima2.png','32 - Wano.png'])]},
+{s:'final',n:'Saga 11 - Final',a:[A('33','Egghead'),A('34','Elbaph')]}];
+const IMG='https://onepaceptbr.github.io/Imagens/';
+const imgs=x=>(x.im||[x.k.replace(/b$/,'')+' - '+(x.img||x.n)+'.png']).map(f=>IMG+encodeURIComponent(f));
+const lab=x=>'Arco '+x.k.replace(/b$/,'')+' - '+x.n;
+const ICO_DL='<svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></svg>';
+const ICO_PK='<svg viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5"/><path d="M12 13v8"/></svg>';
+const T={ok:'PT-BR embutida',pend:'Falta juntar',nosub:'Sem .ass',chk:'Verificando...'};
+const C={Red:'#f87171',Green:'#4ade80',Yellow:'#facc15',DarkYellow:'#fbbf24',Cyan:'#22d3ee',DarkGray:'#888'};
+const csrc=v=>/^https?:/i.test(v)?v:'/capa?f='+encodeURIComponent(v);
+
+/* ---------- capas e cards ---------- */
+function arcCount(q){const re=new RegExp('\\] ('+q.split('|').map(a=>a.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')[^\\[]*\\[');return EPS.filter(x=>re.test(x.n)).length}
+function cover(srcs,n){if(!srcs.length)return `<span class="cv ph" data-n="${n}"></span>`;return `<span class="cv" data-n="${n}"><img src="${srcs[0]}" data-c="${srcs.slice(1).join('|')}" alt="" referrerpolicy="no-referrer" onerror="semCapa(this)"></span>`}
+function semCapa(i){const n=(i.dataset.c||'').split('|').filter(Boolean);if(n.length){i.dataset.c=n.slice(1).join('|');i.src=n[0];return}i.parentNode.classList.add('ph');i.remove()}
+function card(click,cv,titulo,c){return `<button class="card" onclick="${click}">${cv}<span class="ct">${titulo}</span><span class="cc${c?' has':''}">${c?c+' no PC':'Nenhum'}</span></button>`}
+function cards(){$('#cgrid').innerHTML=SAGAS.map((g,i)=>card('abrirSaga('+i+')',cover(CAPAS[g.s]?[csrc(CAPAS[g.s])]:[],i+1),g.n,g.a.reduce((t,x)=>t+arcCount(x.q),0))).join('')}
+function arcCards(){const g=SAGAS[CUR];$('#agrid').innerHTML=g.a.map((x,j)=>card('abrirArco('+j+')',cover(imgs(x),x.k.replace(/b$/,'')),lab(x),arcCount(x.q))).join('')}
+async function capas(){if(capasOk)return;capasOk=true;try{const r=await api('/api/capas');CAPAS=r.m||{};cards()}catch(e){capasOk=false}}
+
+/* ---------- navegacao da aba Baixar ---------- */
+function viewSet(v){$('#dcards').style.display=v=='sagas'?'':'none';$('#dsaga').style.display=v=='arcs'?'':'none';$('#darc').style.display=v=='eps'?'':'none';upPlay()}
+function abrirSaga(i){CUR=i;const g=SAGAS[i];if(g.a.length==1){abrirArco(0);return}$('#stit').textContent=g.n;arcCards();viewSet('arcs')}
+function abrirArco(j){ARCJ=j;const g=SAGAS[CUR],x=g.a[j];$('#atit').textContent=g.a.length==1?g.n:lab(x);iniBusca(x.q)}
+function sagaTodas(){ARCJ=-1;const g=SAGAS[CUR];$('#atit').textContent=g.n+' (inteira)';iniBusca(g.a.map(x=>x.q))}
+function iniBusca(q){ALL=[];BR=[];SEL=new Set();PK={};BT++;viewSet('eps');bcont();buscar(q)}
+const ehLink=v=>/^magnet:\?xt=/i.test(v)||/nyaa\.si\/(view|download)\/\d+/i.test(v);
+function buscarTxt(){const q=$('#bq').value.trim();if(!q)return;CUR=-1;ARCJ=-1;if(ehLink(q)){abrirLink(q);return}$('#atit').textContent=q;iniBusca(q)}
+function voltar(){viewSet(CUR>=0&&SAGAS[CUR].a.length>1?'arcs':'sagas')}
+function abrirLink(v){v=(v||'').trim();let u='',t='';
+if(/^magnet:\?xt=/i.test(v)){u=v;const m=v.match(/[?&]dn=([^&]+)/);try{t=m?decodeURIComponent(m[1].replace(/\+/g,' ')):'Magnet'}catch(e){t='Magnet'}}
+else{const m=v.match(/nyaa\.si\/(?:view|download)\/(\d+)/i);if(m){u='https://nyaa.si/download/'+m[1]+'.torrent';t='Nyaa #'+m[1]}}
+if(!u){alert('Cole um link do Nyaa (nyaa.si/view/...) ou um magnet.');return}
+$('#atit').textContent=t;ALL=[{t,u,pack:true,sz:'',se:'',st:'novo',k:t}];SEL=new Set();PK={};BT++;viewSet('eps');filtra();autoPacks()}
+
+/* ---------- barra de baixo ---------- */
+function nSel(){let n=0;for(const x of BR){if(x.pack){const p=PK[x.t];if(p&&p.sel)n+=p.sel.size}else if(SEL.has(x.t))n++}return n}
+function upPlay(){const b=$('#play');if(!b)return;if($('#dl').classList.contains('on')&&$('#darc').style.display!='none'){const n=nSel();b.innerHTML=ICO_DL+'BAIXAR'+(n?' ('+n+')':'');b.disabled=!n||busy;b.onclick=baixar}else{b.innerHTML='▶ ASSISTIR';b.disabled=false;b.onclick=assistir}}
+function go(p){document.querySelectorAll('.page').forEach(e=>e.classList.toggle('on',e.id==p));document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('on',e.dataset.p==p));if(p=='eps')load();if(p=='dl'){cards();capas()}upPlay()}
+async function api(u){return (await fetch(u)).json()}
+async function assistir(){const r=await api('/api/vlc');if(!r.ok)alert('VLC não encontrado.')}
+async function run(a,ep=''){const r=await api('/api/run?a='+a+'&ep='+encodeURIComponent(ep));if(!r.ok){alert('Já tem uma tarefa rodando.');return}$('#log').textContent='';from=0;go('con')}
 async function abrir(){const r=await api('/api/pick');if(!r.names||!r.names.length)return;
 const x=await (await fetch('/api/run?a=sel',{method:'POST',body:JSON.stringify({names:r.names.map(p=>p.split('\\').pop())})})).json();if(!x.ok){alert('Já tem uma tarefa rodando.');return}$('#log').textContent='';from=0;go('con')}
-const C={Red:'#f87171',Green:'#4ade80',Yellow:'#facc15',DarkYellow:'#fbbf24',Cyan:'#22d3ee',DarkGray:'#888'};
-function go(p){document.querySelectorAll('.page').forEach(e=>e.classList.toggle('on',e.id==p));document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('on',e.dataset.p==p));if(p=='eps')load()}
-async function assistir(){const r=await api('/api/vlc');if(!r.ok)alert('VLC não encontrado.')}
-async function api(u){return (await fetch(u)).json()}
-async function run(a,ep=''){const r=await api('/api/run?a='+a+'&ep='+encodeURIComponent(ep));if(!r.ok){alert('Já tem uma tarefa rodando.');return}$('#log').textContent='';from=0;go('con')}
-let loading=false;
+
+/* ---------- aba Episodios ---------- */
 async function load(){if(loading)return;loading=true;req();try{let d;do{d=await api('/api/episodes');draw(d)}while(d.resto>0)}catch(e){}loading=false}
-function draw(d){const e=d.eps||[];EPS=e;$('#s1').textContent=e.length;$('#s2').textContent=e.filter(x=>x.s=='ok').length;$('#s3').textContent=e.filter(x=>x.s=='pend').length;$('#s4').textContent=d.fontes;
-$('#list').innerHTML=e.map(x=>`<div class="ep"><span>${x.n.replace(/</g,'&lt;')}</span><span class="chip ${x.s}">${T[x.s]}</span></div>`).join('')}
+function draw(d){const e=asArr(d.eps);EPS=e;$('#s1').textContent=e.length;$('#s2').textContent=e.filter(x=>x.s=='ok').length;$('#s3').textContent=e.filter(x=>x.s=='pend').length;$('#s4').textContent=d.fontes;cards();drawList()}
+let FILT='all',GRUPOS=[],FECHADOS=new Set();const FL=[['all','Todos'],['ok','Com PT-BR'],['pend','Falta juntar'],['nosub','Sem .ass']];
+function setF(f){FILT=f;drawList()}
+function arcOf(n){const m=n.match(/^\[[^\]]*\]\[[^\]]*\]\s*(.+?)\s+\d+(?:\s+Extended)?\s*\[/);return m?m[1]:'Outros'}
+function chOf(n){const m=n.match(/\]\[(\d+)/);return m?+m[1]:1e9}
+function lblColapsa(){$('.filt .gb').textContent=GRUPOS.length&&GRUPOS.every(g=>FECHADOS.has(g[0]))?'Expandir tudo':'Recolher tudo'}
+function drawList(){const q=($('#eq').value||'').toLowerCase(),cnt=k=>k=='all'?EPS.length:EPS.filter(x=>x.s==k).length;
+$('#fchips').innerHTML=FL.map(f=>`<button class="chip2${FILT==f[0]?' on':''}" onclick="setF('${f[0]}')">${f[1]}<b>${cnt(f[0])}</b></button>`).join('');
+const l=EPS.filter(x=>(FILT=='all'||x.s==FILT)&&x.n.toLowerCase().includes(q)),G=new Map();
+for(const x of l){const a=arcOf(x.n);if(!G.has(a))G.set(a,{ch:1e9,it:[]});const g=G.get(a);g.ch=Math.min(g.ch,chOf(x.n));g.it.push(x)}
+GRUPOS=[...G.entries()].sort((a,b)=>a[1].ch-b[1].ch);
+$('#list').innerHTML=GRUPOS.map(([a,g])=>{g.it.sort((p,r)=>{const a=parseEp(p.n),b=parseEp(r.n);return a.num-b.num||(a.ext>b.ext?1:a.ext<b.ext?-1:0)||chOf(p.n)-chOf(r.n)||p.n.localeCompare(r.n)});const ok=g.it.filter(x=>x.s=='ok').length;
+return `<details class="grp"${FECHADOS.has(a)?'':' open'} ontoggle="tg(this,'${a.replace(/'/g,"\\'")}')"><summary>${esc(a)} <small>${g.it.length} ep. · ${ok} com PT-BR</small></summary>`+g.it.map(x=>`<div class="ep"><span>${esc(x.n)}</span><span class="chip ${x.s}">${T[x.s]}</span></div>`).join('')+`</details>`}).join('')||'<span class="dim">Nenhum episódio nesse filtro.</span>';lblColapsa()}
+function tg(d,a){if(d.open)FECHADOS.delete(a);else FECHADOS.add(a);lblColapsa()}
+function colapsa(){const todos=GRUPOS.length&&GRUPOS.every(g=>FECHADOS.has(g[0]));FECHADOS=todos?new Set():new Set(GRUPOS.map(g=>g[0]));drawList()}
 async function req(){try{const r=await api('/api/req'),ok=r.ffmpeg&&r.mkv&&r.aria,b=$('#reqbtn');b.textContent=ok?'✓ Instalado':'Instalar';b.disabled=ok;b.classList.toggle('done',ok);$('#reqp').textContent=ok?'FFmpeg, MKVToolNix e aria2 encontrados.':'Falta: '+[!r.ffmpeg&&'FFmpeg',!r.mkv&&'MKVToolNix',!r.aria&&'aria2'].filter(Boolean).join(', ')}catch(e){}}
-async function buscar(){const q=$('#bq').value.trim();if(!q)return;$('#bres').textContent='Buscando...';$('#bfoot').style.display='none';const r=await api('/api/buscar?q='+encodeURIComponent(q));if(r.erro){$('#bres').textContent='Erro: '+r.erro;return}
-BR=r.items.filter(x=>$('#bext').checked||!/Extended/i.test(x.t));const C={ok:['ok','Já tem'],pend:['pend','Versão diferente'],novo:['nw','Novo']};
-$('#bres').innerHTML=BR.map((x,i)=>`<label class="ep"><span><input type="checkbox" data-i="${i}" onchange="bcont()">${x.t.replace(/</g,'&lt;')}</span><span><small>${x.sz} · ${x.se} seeds</small> <span class="chip ${C[x.st][0]}">${C[x.st][1]}</span></span></label>`).join('')||'Nada encontrado.';$('#bfoot').style.display=BR.length?'':'none';bcont()}
-function bcont(){const n=document.querySelectorAll('#bres input:checked').length;$('#bsel').textContent=n+' selecionado(s)';$('#bgo').disabled=!n}
-function bmarcar(){document.querySelectorAll('#bres input').forEach(c=>c.checked=BR[c.dataset.i].st=='novo');bcont()}
-async function baixar(){const it=[...document.querySelectorAll('#bres input:checked')].map(c=>({t:BR[c.dataset.i].t,u:BR[c.dataset.i].u}));if(!it.length)return;const x=await (await fetch('/api/baixar',{method:'POST',body:JSON.stringify({items:it})})).json();if(!x.ok){alert('Já tem uma tarefa rodando.');return}$('#log').textContent='';from=0;info='';go('con')}
+
+/* ---------- resultados da busca (episodios e packs) ---------- */
+const VAZIO='<div class="dim" style="white-space:normal;margin-bottom:10px">Nada encontrado no Nyaa. Se for um pack, cole aqui o link do Nyaa ou o magnet:</div><div class="tools2"><input id="lnk" style="flex:1;width:auto" placeholder="https://nyaa.si/view/... ou magnet:?xt=..." onkeydown="if(event.key==\'Enter\')abrirLink(document.getElementById(\'lnk\').value)"><button class="b" onclick="abrirLink(document.getElementById(\'lnk\').value)">Abrir link</button></div>';
+let DBG=[],LQ='';
+function dbgTxt(){return '<div class="dim" style="white-space:normal;margin-top:10px;font-size:12px">'+DBG.map(esc).join('<br>')+'</div><div style="margin-top:8px"><button class="gb" onclick="window.open(\'https://nyaa.si/?f=0&c=0_0&q=\'+encodeURIComponent(\'one pace \'+LQ.split(\'|\')[0]))">Ver essa busca no Nyaa</button></div>'}
+/* ordem crescente: pelos arcos da saga (como no site), depois numero do episodio; sem saga, pelo capitulo */
+const nz=t=>t.toLowerCase().replace(/[^a-z0-9]/g,'');
+let ARCJ=-1;
+/* arco do item = o de nome mais especifico que aparece no titulo (ex.: "Post-Enies Lobby" ganha de "Enies Lobby") */
+function arcIdx(x){if(CUR<0)return 0;const t=nz(x.t),a=SAGAS[CUR].a;let b=999,bl=0;for(let i=0;i<a.length;i++)for(const z of a[i].q.split('|')){const w=nz(z);if(t.includes(w)&&w.length>bl){bl=w.length;b=i}}return b}
+/* um episodio = arco + numero (+ Extended/Alternate). O numero do episodio tem 2 digitos (01, 63); "Water 7" tem 1 digito e e parte do nome do arco */
+const nomeArco=s=>s.toLowerCase().replace(/arabasta/g,'alabasta').replace(/whiskey/g,'whisky').replace(/[^a-z0-9]/g,'').replace(/^water7/,'waterseven');
+function parseEp(t){const b=t.replace(/\[[^\]]*\]/g,' ').replace(/\.mkv/ig,' ').replace(/\(\d+\)/g,' ').replace(/\s+/g,' ').trim(),re=/(?<![\w.])(\d{1,3})(?![\w.])/g;let m,u=null,d=null;while((m=re.exec(b))){u=m;if(m[1].length>1)d=m}
+const k=d||u;if(!k)return{arc:nomeArco(b),num:0,ext:''};const resto=b.slice(k.index+k[0].length);return{arc:nomeArco(b.slice(0,k.index)),num:+k[1],ext:/extended/i.test(resto)?'e':/alternate/i.test(resto)?'a':''}}
+function epNum(x){return x.pack?0:parseEp(x.t).num}
+function ordena(l){if(CUR>=0&&ARCJ>=0)l=l.filter(x=>{const a=arcIdx(x);return a==ARCJ||a==999});return l.map(x=>({x,a:arcIdx(x),n:epNum(x),e:/Extended|Alternate/i.test(x.t)?1:0,c:chOf(x.t)})).sort((p,r)=>p.a-r.a||(CUR<0?p.c-r.c||p.n-r.n:p.n-r.n)||p.e-r.e||p.c-r.c||p.x.t.localeCompare(r.x.t)).map(o=>o.x)}
+async function buscar(q){const terms=[].concat(q).join('|').split('|').map(x=>x.trim()).filter(Boolean);LQ=terms.join('|');DBG=[];const my=++BT;
+ALL=[];BR=[];SEL=new Set();PK={};bcont();const packs=terms.length<=3,M=new Map();let erro='',n=0;
+/* cada termo e buscado sozinho (igual ao card do arco); a saga inteira e a uniao de todos */
+for(const t of terms){$('#bres').textContent='Buscando'+(terms.length>1?' ('+(++n)+'/'+terms.length+')':'')+'...';
+for(const pk of(packs?[0,1]:[0])){let r;try{r=await api('/api/buscar?pk='+pk+'&q='+encodeURIComponent(t))}catch(e){erro=e.message;continue}
+if(my!=BT)return;if(r.erro)erro=r.erro;DBG=DBG.concat(asArr(r.dbg));for(const x of asArr(r.items))if(!M.has(x.t))M.set(x.t,x)}}
+if(my!=BT)return;if(!M.size&&erro){$('#bres').textContent='Erro: '+erro;return}
+ALL=ordena([...M.values()]);filtra();bmarcar();autoPacks()}
+const resOf=t=>+((t.match(/\[(\d{3,4})p\]/)||[0,0])[1]);
+const keyOf=t=>{const p=parseEp(t);return p.arc+' '+p.num+p.ext};
+const idOf=x=>+((x.u||'').match(/download\/(\d+)/)||[0,0])[1];
+const melhor=(a,b)=>resOf(a.t)!=resOf(b.t)?resOf(a.t)>resOf(b.t):idOf(a)>idOf(b);
+function filtra(){LAST=-1;const q=$('#bqual').value,ext=$('#bext').checked;
+let l=ALL.filter(x=>x.pack||ext||!/Extended/i.test(x.t));
+if(q!='all'&&q!='best')l=l.filter(x=>x.pack||resOf(x.t)==+q);
+if(q!='all'){/* um item por episodio: maior resolução; empate = o mais novo no Nyaa (Arabasta e Alabasta contam como o mesmo) */
+const m=new Map();for(const x of l){if(x.pack)continue;const k=keyOf(x.t),b=m.get(k);if(!b||melhor(x,b))m.set(k,x)}l=l.filter(x=>x.pack||m.get(keyOf(x.t))===x)}
+if(q!='all'){/* packs: mesma regra de qualidade e sem repetir o que ja aparece como episodio solto */
+const an=x=>x.pack?nomeArco(x.t.replace(/\[[^\]]*\]/g,' ').replace(/\.mkv/ig,' ')):parseEp(x.t).arc;const solto=new Set(l.filter(x=>!x.pack).map(an));
+if(q=='best'){const m=new Map();for(const x of l){if(!x.pack)continue;const k=an(x),b=m.get(k);if(!b||resOf(x.t)>resOf(b.t))m.set(k,x)}l=l.filter(x=>!x.pack||m.get(an(x))===x)}
+else l=l.filter(x=>!x.pack||!resOf(x.t)||resOf(x.t)==+q);
+l=l.filter(x=>!x.pack||!solto.has(an(x)))}
+BR=l;const ok=new Set(BR.map(x=>x.t));SEL=new Set([...SEL].filter(t=>ok.has(t)));render()}
+function render(){const ST={ok:['ok','Já tem'],pend:['pend','Versão diferente'],novo:['nw','Novo']};
+$('#bres').innerHTML=BR.map((x,i)=>x.pack?renderPack(x,i):`<label class="ep"><span><input type="checkbox" ${SEL.has(x.t)?'checked':''} onclick="tog(event,${i})">${esc(x.t)}</span><span><small>${x.sz} · ${x.se} seeds</small> <span class="chip ${ST[x.st][0]}">${ST[x.st][1]}</span></span></label>`).join('')||(VAZIO+dbgTxt());bcont()}
+function renderPack(x,i){const p=PK[x.t];
+let h=`<div class="ep pkh"><span>${ICO_PK}${esc(x.t)}</span><span><small>${x.sz}${x.se?' · '+x.se+' seeds':''}</small></span></div>`;
+if(!p||p.loading)return h+'<div class="pkm">Lendo a lista de episódios do pack...</div>';
+if(p.erro)return h+`<div class="pkm" style="color:#f87171">Erro: ${esc(p.erro)} <button class="gb" onclick="listarPack(BR[${i}].t)">Tentar de novo</button></div>`;
+if(!p.files.length)return h+'<div class="pkm">Esse pack não tem arquivos de vídeo.</div>';
+return h+(p.oculto?`<div class="pkm">${p.oculto} episódio(s) anterior(es) ao Onigashima ${ONI_EP} já estão no arco Wano e foram ocultados.</div>`:'')+p.files.map((f,j)=>`<label class="ep in"><span><input type="checkbox" ${p.sel.has(f.i)?'checked':''} onclick="ptog(event,${i},${j})">${esc(f.n)}</span><span><small>${f.sz}</small> <span class="chip ${f.st=='ok'?'ok':'nw'}">${f.st=='ok'?'Já tem':'Novo'}</span></span></label>`).join('')}
+function autoPacks(){BR.forEach(x=>{if(x.pack&&!PK[x.t])listarPack(x.t)})}
+async function listarPack(t){const x=ALL.find(y=>y.t==t);if(!x)return;const my=BT;PK[t]={loading:true};render();let r;
+try{r=await (await fetch('/api/pack',{method:'POST',body:JSON.stringify({u:x.u})})).json()}catch(e){r={erro:e.message}}
+if(my!=BT)return;if(r.erro){PK[t]={erro:r.erro};render();return}
+let files=asArr(r.files),oculto=0;
+/* Onigashima: o pack repete episodios que ja estao no arco Wano (ate o Wano 63 = capitulos 1014-1015); mostra so do capitulo 1016 em diante */
+if(/onigashima/i.test(t)){const n0=files.length;files=files.filter(f=>oniOk(f.n));oculto=n0-files.length}files=ordPack(files);
+PK[t]={tf:r.tf,root:r.root,files,oculto,sel:new Set(files.filter(f=>f.st=='novo').map(f=>f.i)),last:-1};render()}
+const ONI_EP=30,ONI_CAP=1015;
+/* mostra "Onigashima 30" em diante; sem esse numero no nome, usa o capitulo do comeco do nome (1015 em diante) */
+function oniOk(n){const m=n.match(/onigashima\s+0*(\d{1,3})\b/i);if(m)return +m[1]>=ONI_EP;const c=n.match(/^\s*\[(?:One Pace\]\[)?(\d{3,4})/i);return !c||+c[1]>=ONI_CAP}
+/* ordem crescente: capitulo do comeco do nome; sem ele, Onigashima antes de End of Wano, depois o numero */
+function ordPack(f){const cap=n=>{const m=n.match(/^\s*\[(?:One Pace\]\[)?(\d{3,4})/i);return m?+m[1]:1e9};return f.map(x=>({x,c:cap(x.n),g:/onigashima/i.test(x.n)?0:1,p:parseEp(x.n).num})).sort((a,b)=>a.c-b.c||a.g-b.g||a.p-b.p||a.x.n.localeCompare(b.x.n)).map(o=>o.x)}
+function tog(e,i){const c=e.target.checked;if(e.shiftKey&&LAST>=0){const a=Math.min(LAST,i),z=Math.max(LAST,i);for(let k=a;k<=z;k++){if(BR[k].pack)continue;if(c)SEL.add(BR[k].t);else SEL.delete(BR[k].t)}LAST=i;render();return}
+if(c)SEL.add(BR[i].t);else SEL.delete(BR[i].t);LAST=i;bcont()}
+function ptog(e,i,j){const p=PK[BR[i].t],c=e.target.checked;if(e.shiftKey&&p.last>=0){const a=Math.min(p.last,j),z=Math.max(p.last,j);for(let k=a;k<=z;k++){if(c)p.sel.add(p.files[k].i);else p.sel.delete(p.files[k].i)}p.last=j;render();return}
+if(c)p.sel.add(p.files[j].i);else p.sel.delete(p.files[j].i);p.last=j;bcont()}
+function bcont(){const n=nSel();$('#bsel').textContent=n?n+' selecionado(s)':'';upPlay()}
+function marcar(m){SEL=new Set(BR.filter(x=>!x.pack&&(m=='all'||(m=='novo'&&x.st=='novo'))).map(x=>x.t));
+BR.forEach(x=>{const p=PK[x.t];if(x.pack&&p&&p.files)p.sel=new Set(p.files.filter(f=>m=='all'||(m=='novo'&&f.st=='novo')).map(f=>f.i))});render()}
+function bmarcar(){marcar('novo')}
+async function baixar(){const it=[];
+BR.forEach(x=>{if(x.pack){const p=PK[x.t];if(p&&p.files&&p.sel.size)it.push({t:x.t,u:x.u,tf:p.tf,root:p.root,sel:[...p.sel].sort((a,b)=>a-b).join(',')})}else if(SEL.has(x.t))it.push({t:x.t,u:x.u})});
+if(!it.length)return;const r=await (await fetch('/api/baixar',{method:'POST',body:JSON.stringify({items:it})})).json();
+if(!r.ok){alert('Já tem uma tarefa rodando, ou a seleção não é válida.');return}$('#log').textContent='';from=0;info='';det='';go('con')}
 async function impLeg(){const r=await api('/api/pick?t=leg');if(!r.names||!r.names.length)return;const x=await (await fetch('/api/importar',{method:'POST',body:JSON.stringify({paths:r.names})})).json();alert(x.n+' item(ns) importado(s) em Legendas.')}
-async function tick(){try{const d=await api('/api/log?from='+from);from=d.total;const l=$('#log');for(const t of d.lines){const m=t.match(/Progres+o?:\s*(\d+)%|\((\d+)%\)/);if(m){$('#pg').style.width=(m[1]||m[2])+'%';if(t[0]=='[')info=t.replace(/^\[#\w+\s*/,'').replace(/\]$/,'');continue}
+
+/* ---------- progresso e console ---------- */
+async function tick(){try{const d=await api('/api/log?from='+from);from=d.total;const l=$('#log');
+for(const t of asArr(d.lines)){const m=t.match(/Progres+o?:\s*(\d+)%|\((\d+)%\)/);
+if(m){const p=m[1]||m[2];$('#pg').style.width=p+'%';if(t[0]=='['){info='Baixando: '+p+'%';const v=t.match(/DL:(\S+)/),e=t.match(/ETA:([^\s\]]+)/);det=(v?v[1]+'/s':'')+(e?' · '+e[1]:'')}else{info='Juntando: '+p+'%';det=''}continue}
+if(/^\s*(\*\*\* Download Progress|=+\s*$|-+\s*$|FILE:|$)/.test(t))continue;
 let c='#ccc',x=t;const i=t.indexOf('|');if(i>0&&C[t.slice(0,i)]){c=C[t.slice(0,i)];x=t.slice(i+1)}else if(i==0)x=t.slice(1);const s=document.createElement('div');s.style.color=c;s.textContent=x;l.appendChild(s)}
-if(d.lines.length)l.scrollTop=l.scrollHeight;if(busy&&!d.running){load();$('#pg').style.width='0';info=''}busy=d.running;$('#dot').className='dot'+(busy?' run':'');$('#st').textContent=busy?(info||'Trabalhando...'):'Pronto';$('#stop').style.display=busy?'':'none';document.querySelectorAll('.act').forEach(b=>b.disabled=busy)}catch(e){}}
+if(asArr(d.lines).length)l.scrollTop=l.scrollHeight;if(busy&&!d.running){load();$('#pg').style.width='0';info='';det=''}busy=d.running;
+$('#dot').className='dot'+(busy?' run':'');$('#st').textContent=busy?(info||'Trabalhando...'):'Pronto';$('#st2').textContent=busy?det:'';upPlay();$('#stop').style.display=busy?'':'none';document.querySelectorAll('.act').forEach(b=>b.disabled=busy)}catch(e){}}
 window.onerror=m=>{$('#er').textContent='Erro: '+m};addEventListener('unhandledrejection',e=>{$('#er').textContent='Erro: '+((e.reason&&e.reason.message)||e.reason)});
-setInterval(tick,700);setInterval(()=>fetch('/api/ping'),3000);fetch('/api/ping');load();
+setInterval(tick,700);setInterval(()=>fetch('/api/ping'),3000);fetch('/api/ping');load();upPlay();
 </script></body></html>
 '@
 
@@ -401,7 +523,7 @@ function Update-Path {
     $env:Path = [Environment]::ExpandEnvironmentVariables([Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User'))
 }
 
-function Start-Tarefa([string]$Cmd) {
+function Start-Tarefa([string]$Cmd, [hashtable]$Vars = @{}) {
     Update-Path
     if ($script:Job -and -not $script:Job.H.IsCompleted) { return $false }
     $script:Log.Clear()
@@ -409,6 +531,7 @@ function Start-Tarefa([string]$Cmd) {
     $rs.SessionStateProxy.SetVariable('base', $base)
     $rs.SessionStateProxy.SetVariable('pastaVideos', $pastaVideos)
     $rs.SessionStateProxy.SetVariable('Log', $script:Log)
+    foreach ($k in $Vars.Keys) { $rs.SessionStateProxy.SetVariable($k, $Vars[$k]) }
     $ps = [powershell]::Create(); $ps.Runspace = $rs
     [void]$ps.AddScript($Funcoes + "`ntry { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}`nSet-Location -LiteralPath `$base`n& { $Cmd } *>&1 | ForEach-Object { [void]`$Log.Add([string]`$_) }")
     $script:Job = @{ PS = $ps; H = $ps.BeginInvoke() }
@@ -419,32 +542,176 @@ function Log-Erro([string]$m) { try { Add-Content -LiteralPath (Join-Path $cache
 
 function Read-Body($ctx) { (New-Object IO.StreamReader($ctx.Request.InputStream, [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json }
 
-function Buscar-Nyaa([string]$Termo) {
+function Norm-Txt([string]$x) { return (($x.ToLower()) -replace '[^a-z0-9]', '') }
+
+function Buscar-Nyaa([string]$Termo, [bool]$Packs = $true) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $u = 'https://nyaa.si/?page=rss&c=0_0&f=0&q=' + [uri]::EscapeDataString('one pace ' + $Termo)
-    $xml = [xml](Invoke-WebRequest -Uri $u -UseBasicParsing -TimeoutSec 25).Content
-    $ns = New-Object Xml.XmlNamespaceManager($xml.NameTable)
-    $ns.AddNamespace('nyaa', 'https://nyaa.si/xmlns/nyaa')
     $locais = @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' } | ForEach-Object { $_.Name })
-    $lista = foreach ($i in $xml.rss.channel.item) {
-        $t = [string]$i.title
-        if (-not $t.StartsWith('[One Pace]')) { continue }
-        $id = 0; if ([string]$i.link -match '/download/(\d+)\.torrent') { $id = [int]$matches[1] }
-        [pscustomobject]@{
-            t = $t; u = [string]$i.link; id = $id
-            sz = $i.SelectSingleNode('nyaa:size', $ns).InnerText
-            se = $i.SelectSingleNode('nyaa:seeders', $ns).InnerText
-            k  = ($t -replace '\[[0-9A-Fa-f]{8}\]', '' -replace '\.mkv$', '')
+    # 1a busca: "one pace <arco>" (episodios e packs de arco, ex.: "[One Pace][603-653] Fishman Island [720p]").
+    # 2a busca: "<arco> paced" (packs sem o prefixo [One Pace], ex.: "Onigashima Paced - Full Batch").
+    # 3a busca (so se nada foi achado): so o nome do arco.
+    $buscas = New-Object System.Collections.ArrayList
+    [void]$buscas.Add('one pace ' + $Termo)
+    if ($Packs) { [void]$buscas.Add($Termo + ' paced') }
+    $lista = @(); $falhas = 0; $feitas = 0; $nt = Norm-Txt $Termo
+    if (-not $script:Dbg) { $script:Dbg = New-Object System.Collections.ArrayList }
+    for ($n = 0; $n -lt $buscas.Count; $n++) {
+        $busca = $buscas[$n]
+        try {
+            # o RSS do Nyaa devolve no maximo 75 itens por pagina: le ate 4 paginas enquanto vier cheia
+            $itens = @()
+            for ($pg = 1; $pg -le 4; $pg++) {
+                $u = 'https://nyaa.si/?page=rss&c=0_0&f=0&p=' + $pg + '&q=' + [uri]::EscapeDataString($busca)
+                $xml = [xml](Invoke-WebRequest -Uri $u -UseBasicParsing -TimeoutSec 25).Content
+                $pi = @($xml.rss.channel.item)
+                $itens += $pi
+                if ($pi.Count -lt 75) { break }
+            }
+            $feitas++
+            $total = $itens.Count; $aceitos0 = $lista.Count
+        } catch { $falhas++; if ($falhas -ge $buscas.Count -and $feitas -eq 0) { throw }; continue }
+        $ns = New-Object Xml.XmlNamespaceManager($xml.NameTable)
+        $ns.AddNamespace('nyaa', 'https://nyaa.si/xmlns/nyaa')
+        foreach ($i in $itens) {
+            $t = [string]$i.title; $pack = $false
+            if ($t -match '(?i)\(defunct\)') { continue }
+            if ($t.StartsWith('[One Pace]')) {
+                # episodio: "... Water Seven 05 [1080p]" ou termina em .mkv; o resto (arco inteiro) e pack
+                $ep = ($t -match '(?i)\.mkv$') -or ($t -match '(?i)\s\d{1,2}(\s+(extended|alternate))?\s*\[\d{3,4}p\]')
+                if (-not $ep) { $pack = $true }
+                if (-not (Norm-Txt $t).Contains($nt)) { continue }
+            } else {
+                if ((Norm-Txt $t).Contains($nt) -and $t -match '(?i)\b(paced|batch|pack)\b') { $pack = $true } else { continue }
+            }
+            $id = 0; if ([string]$i.link -match '/download/(\d+)\.torrent') { $id = [int]$matches[1] }
+            $seed = 0; try { $seed = [int]$i.SelectSingleNode('nyaa:seeders', $ns).InnerText } catch { }
+            $lista += [pscustomobject]@{
+                t = $t; u = [string]$i.link; id = $id; pack = $pack; seed = $seed
+                sz = $i.SelectSingleNode('nyaa:size', $ns).InnerText
+                se = [string]$seed
+                k  = ($t -replace '\[[0-9A-Fa-f]{8}\]', '' -replace '\.mkv$', '' -replace '\s*\(\d+\)\s*$', '').Trim()
+            }
+        }
+        [void]$script:Dbg.Add(('{0} => {1} no Nyaa, {2} aceitos' -f $busca, $total, ($lista.Count - $aceitos0)))
+        if ($n -eq $buscas.Count - 1 -and $lista.Count -eq 0 -and $buscas.Count -lt 4) {
+            # nada achado: tenta so o nome do arco e depois so a palavra mais longa dele
+            if ($buscas.Count -lt 3) { [void]$buscas.Add($Termo) }
+            else { $pal = ($Termo -split '[^A-Za-z0-9]+' | Sort-Object Length -Descending | Select-Object -First 1); if ($pal.Length -ge 4) { [void]$buscas.Add('one pace ' + $pal); $nt = Norm-Txt $pal } }
         }
     }
     $final = foreach ($g in ($lista | Group-Object k)) {
-        $x = $g.Group | Sort-Object id -Descending | Select-Object -First 1
+        $x = $g.Group | Sort-Object @{ e = 'seed'; Descending = $true }, @{ e = 'id'; Descending = $true } | Select-Object -First 1
         $st = 'novo'
         if ($locais -contains $x.t) { $st = 'ok' }
         elseif (@($locais | Where-Object { ($_ -replace '\[[0-9A-Fa-f]{8}\]', '' -replace '\.mkv$', '') -eq $x.k }).Count) { $st = 'pend' }
-        [pscustomobject]@{ t = $x.t; u = $x.u; sz = $x.sz; se = $x.se; k = $x.k; st = $st }
+        [pscustomobject]@{ t = $x.t; u = $x.u; sz = $x.sz; se = $x.se; k = $x.k; st = $st; pack = $x.pack }
     }
-    return @($final | Sort-Object k)
+    return @($final)
+}
+
+function Buscar-Multi([string]$Termos, [bool]$ForcaPacks = $true) {
+    $termos = @($Termos -split '\|' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $comPacks = ($termos.Count -le 3) -and $ForcaPacks   # saga inteira (muitos arcos): so episodios, para nao demorar
+    $todos = @(); $erro = $null; $script:Dbg = New-Object System.Collections.ArrayList
+    foreach ($t in $termos) {
+        try { $todos += @(Buscar-Nyaa $t $comPacks) } catch { $erro = $_ }
+    }
+    if ($todos.Count -eq 0 -and $erro) { throw $erro }
+    return @($todos | Group-Object t | ForEach-Object { $_.Group[0] } |
+        Sort-Object { if ($_.k -match '\]\[(\d+)') { [int]$matches[1] } else { 0 } }, k)
+}
+
+$script:SagaSlugs = @('eastblue','arabasta','skypiea','waterseven','thrillerbark','marineford','fishmanisland','dressrosa','wholecake','wano','final')
+function Get-CapaLocal([string]$Nome) {
+    $dir = Join-Path $base 'Capas'
+    if (-not (Test-Path -LiteralPath $dir)) { return $null }
+    $f = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.BaseName -eq $Nome }) | Select-Object -First 1
+    if ($f) { return $f.Name }
+    return $null
+}
+
+function Get-Html([Uri]$Url) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    return (Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 20).Content
+}
+
+# Capas das sagas: devolve a URL da imagem no proprio site (nada e baixado).
+# Se existir um arquivo local em Capas\<saga>.png, ele tem prioridade.
+function Get-Capas {
+    $slugs = $script:SagaSlugs
+    $m = @{}
+    foreach ($s in $slugs) { $l = Get-CapaLocal $s; if ($l) { $m[$s] = $l } }
+    if ($m.Count -ge $slugs.Count) { return $m }
+    try {
+        $site = New-Object Uri('https://onepaceptbr.github.io/')
+        $html = Get-Html $site
+        $achou = @{}
+        foreach ($a in [regex]::Matches($html, '(?is)<a\b[^>]*href\s*=\s*["'']([^"'']+)["''][^>]*>(.*?)</a>')) {
+            $im = [regex]::Match($a.Groups[2].Value, '(?is)<img\b[^>]*?\bsrc\s*=\s*["'']([^"'']+)["'']')
+            if (-not $im.Success) { continue }
+            $href = $a.Groups[1].Value.TrimEnd('/')
+            foreach ($s in $slugs) { if (-not $achou.ContainsKey($s) -and $href -match ('(^|/)' + $s + '(\.html)?$')) { $achou[$s] = $im.Groups[1].Value } }
+        }
+        if ($achou.Count -eq 0) {
+            $imgs = @([regex]::Matches($html, '(?is)<img\b[^>]*?\bsrc\s*=\s*["'']([^"'']+)["'']') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notmatch 'favicon|logo|icon' })
+            $ordem = $null
+            if ($imgs.Count -eq 12) { $ordem = @('eastblue','arabasta','skypiea','waterseven','thrillerbark','marineford','fishmanisland','dressrosa','wholecake','specials','wano','final') }
+            elseif ($imgs.Count -eq 11) { $ordem = $slugs }
+            if ($ordem) { for ($i = 0; $i -lt $ordem.Count; $i++) { $achou[$ordem[$i]] = $imgs[$i] } }
+        }
+        foreach ($s in $slugs) {
+            if (-not $m.ContainsKey($s) -and $achou.ContainsKey($s)) { $m[$s] = (New-Object Uri($site, $achou[$s])).AbsoluteUri }
+        }
+    } catch { Log-Erro ('CAPAS | ' + $_.Exception.Message) }
+    return $m
+}
+
+# Lista os arquivos de um torrent (do Nyaa ou magnet) para a pessoa escolher quais baixar.
+function Get-TorrentFiles([string]$Fonte) {
+    Update-Path
+    try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
+    $aria = (Get-Command aria2c.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if (-not $aria) { throw 'aria2 nao encontrado. Use Instalar requisitos (aba Inicio).' }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $dir = Join-Path $env:TEMP 'onepace-torrents'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    if ($Fonte -match '^https://nyaa\.si/download/(\d+)\.torrent$') {
+        $tf = Join-Path $dir ($matches[1] + '.torrent')
+        if (-not (Test-Path -LiteralPath $tf)) {
+            try { Invoke-WebRequest -Uri $Fonte -OutFile $tf -UseBasicParsing -TimeoutSec 30 }
+            catch { Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue; throw }
+        }
+    } elseif ($Fonte -match '^magnet:\?[^\s"]+$' -and $Fonte -match '(?i)btih:([0-9a-z]{32,40})') {
+        $ih = $matches[1].ToLower()
+        $tf = Join-Path $dir ($ih + '.torrent')
+        if (-not (Test-Path -LiteralPath $tf)) {
+            $tmp = Join-Path $dir ('meta_' + $ih)
+            New-Item -ItemType Directory -Force $tmp | Out-Null
+            $args2 = '--bt-metadata-only=true --bt-save-metadata=true --follow-torrent=false --dir="' + $tmp + '" "' + $Fonte + '"'
+            $p = Start-Process -FilePath $aria -ArgumentList $args2 -PassThru -WindowStyle Hidden
+            if (-not $p.WaitForExit(90000)) { try { $p.Kill() } catch {}; throw 'Tempo esgotado buscando os dados do magnet (sem seeds?).' }
+            $m = @(Get-ChildItem -LiteralPath $tmp -Filter '*.torrent' -ErrorAction SilentlyContinue) | Select-Object -First 1
+            if (-not $m) { throw 'Nao consegui obter a lista de arquivos do magnet.' }
+            Move-Item -LiteralPath $m.FullName -Destination $tf -Force
+            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } else { throw 'Link invalido: use um link do Nyaa ou um magnet.' }
+
+    $locais = @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' } | ForEach-Object { $_.Name })
+    $files = @(); $cur = $null
+    foreach ($ln in @(& $aria -S $tf 2>$null)) {
+        $ln = [string]$ln
+        if ($ln -match '^\s*(\d+)\|(.+)$') {
+            $p = ($matches[2].Trim() -replace '^\./', '')
+            $cur = [pscustomobject]@{ i = [int]$matches[1]; p = $p; n = ($p -split '/')[-1]; sz = ''; st = 'novo' }
+            $files += $cur
+        } elseif ($cur -and $ln -match '^\s*\|\s*(\S+)') { $cur.sz = $matches[1]; $cur = $null }
+    }
+    $vid = @($files | Where-Object { $_.n -match '\.(mkv|mp4)$' })
+    $root = ''
+    if ($vid.Count -and $vid[0].p.Contains('/')) { $root = ($vid[0].p -split '/')[0] }
+    foreach ($f in $vid) { if ($locais -contains $f.n) { $f.st = 'ok' } }
+    return @{ tf = $tf; root = $root; files = @($vid) }
 }
 
 function Send($ctx, [string]$text, [string]$type = 'application/json') {
@@ -526,18 +793,40 @@ $last = Get-Date; $seen = $false
                 Send $ctx (@{ ffmpeg = $ff; mkv = $mk; aria = $ar } | ConvertTo-Json -Compress)
             }
             '/api/buscar' {
-                $r = @{ items = @(); erro = '' }
-                try { $r.items = @(Buscar-Nyaa ([string]$q['q'])) } catch { $r.erro = $_.Exception.Message }
+                $r = @{ items = @(); erro = ''; dbg = @() }
+                try { $r.items = @(Buscar-Multi ([string]$q['q']) ([string]$q['pk'] -ne '0')) } catch { $r.erro = $_.Exception.Message }
+                $r.dbg = @($script:Dbg)
+                if ($r.items.Count -eq 0) { Log-Erro ('BUSCA vazia | ' + ($r.dbg -join ' ; ') + ' | ' + $r.erro) }
+                Send $ctx ($r | ConvertTo-Json -Depth 4 -Compress)
+            }
+            '/api/pack' {
+                $r = @{ erro = ''; files = @(); tf = ''; root = '' }
+                try { $b = Read-Body $ctx; $x = Get-TorrentFiles ([string]$b.u); $r.files = @($x.files); $r.tf = $x.tf; $r.root = $x.root }
+                catch { $r.erro = $_.Exception.Message; Log-Erro ('PACK | ' + $_.Exception.Message) }
                 Send $ctx ($r | ConvertTo-Json -Depth 4 -Compress)
             }
             '/api/baixar' {
                 $b = Read-Body $ctx
-                $its = @($b.items | Where-Object { $_.u -like 'https://nyaa.si/download/*' })
-                $ok = $false
-                if ($its.Count) {
-                    $txt = ($its | ForEach-Object { "@{t='" + ($_.t -replace "'", "''") + "';u='" + ($_.u -replace "'", "''") + "'}" }) -join ','
-                    $ok = Start-Tarefa ("Baixar-Episodios -Itens @(" + $txt + ")")
+                $tdir = [IO.Path]::GetFullPath((Join-Path $env:TEMP 'onepace-torrents')) + '\'
+                $its = @()
+                foreach ($x in @($b.items)) {
+                    $u = [string]$x.u
+                    if (-not ($u -like 'https://nyaa.si/download/*' -or $u -like 'magnet:?xt=*')) { continue }
+                    $o = [pscustomobject]@{ t = [string]$x.t; u = $u; tf = ''; sel = ''; root = '' }
+                    $tf = [string]$x.tf
+                    if ($tf) {
+                        try { $full = [IO.Path]::GetFullPath($tf) } catch { $full = '' }
+                        if ($full.StartsWith($tdir, [StringComparison]::OrdinalIgnoreCase) -and $full.EndsWith('.torrent') -and (Test-Path -LiteralPath $full)) { $o.tf = $full }
+                    }
+                    $sel = [string]$x.sel
+                    if ($sel -match '^[0-9,\-]+$') { $o.sel = $sel }
+                    if ($o.sel -and -not $o.tf) { continue }   # nunca baixar o pack inteiro por engano
+                    $root = [string]$x.root
+                    if ($root -and $root -notmatch '[\\/:*?"<>|]' -and $root -ne '..') { $o.root = $root }
+                    $its += $o
                 }
+                $ok = $false
+                if ($its.Count) { $ok = Start-Tarefa 'Baixar-Episodios -Itens $Itens' @{ Itens = $its } }
                 Send $ctx (@{ ok = $ok } | ConvertTo-Json -Compress)
             }
             '/api/importar' {
@@ -552,6 +841,18 @@ $last = Get-Date; $seen = $false
                     }
                 }
                 Send $ctx (@{ n = $n } | ConvertTo-Json -Compress)
+            }
+            '/api/capas' {
+                Send $ctx (@{ m = (Get-Capas) } | ConvertTo-Json -Compress)
+            }
+            '/capa' {
+                $fn = [IO.Path]::GetFileName([string]$q['f']); $pc = Join-Path (Join-Path $base 'Capas') $fn
+                if ($fn -and (Test-Path -LiteralPath $pc)) {
+                    $bytes = [IO.File]::ReadAllBytes($pc)
+                    $ct = switch ([IO.Path]::GetExtension($pc).ToLower()) { '.png' { 'image/png' } '.webp' { 'image/webp' } '.gif' { 'image/gif' } '.svg' { 'image/svg+xml' } default { 'image/jpeg' } }
+                    $ctx.Response.ContentType = $ct; $ctx.Response.ContentLength64 = $bytes.Length
+                    $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length); $ctx.Response.Close()
+                } else { $ctx.Response.StatusCode = 404; $ctx.Response.Close() }
             }
             '/api/ping'     { $seen = $true; $last = Get-Date; Send $ctx '{}' }
             '/api/episodes' { Send $ctx (Get-Episodios | ConvertTo-Json -Depth 4 -Compress) }
@@ -573,8 +874,7 @@ $last = Get-Date; $seen = $false
                     'sel'    { if ($names.Count) { 'Juntar-Legendas -Somente @(' + (($names | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ',') + ')' } else { '' } }
                     'fontes' { 'Atualizar-Fontes' }
                     'req'    { 'Instalar-Requisitos' }
-                    'vlc'    { 'Abrir-VLC' }
-                    default  { '' }
+                                    default  { '' }
                 }
                 $ok = $false; if ($cmd) { $ok = Start-Tarefa $cmd }
                 Send $ctx (@{ ok = $ok } | ConvertTo-Json -Compress)
@@ -587,6 +887,7 @@ $last = Get-Date; $seen = $false
             default { $ctx.Response.StatusCode = 404; $ctx.Response.Close() }
         }
     } catch { Log-Erro ('ERRO ' + $rota + ' | ' + $_.Exception.Message + ' | ' + $_.ScriptStackTrace); try { $ctx.Response.Abort() } catch {} }
+    $last = Get-Date
     if ($sw.ElapsedMilliseconds -gt 1500 -and $rota -ne '/api/pick') { Log-Erro ('LENTO ' + $rota + ' ' + $sw.ElapsedMilliseconds + 'ms') }
 }
 $listener.Stop()
