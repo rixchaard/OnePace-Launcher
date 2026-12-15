@@ -29,7 +29,6 @@ jobs:
       - name: Build .exe
         shell: pwsh
         run: |
-          # Garante que scripts rodam
           Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process -Force
 
           $modPath = (Get-Module -ListAvailable ps2exe).ModuleBase
@@ -46,13 +45,10 @@ jobs:
 
           Write-Host "Using ps2exe at: $ps2exeScript"
           Write-Host "Input file: OnePace-Launcher-Janela.ps1"
-          $inputExists = Test-Path "OnePace-Launcher-Janela.ps1"
-          Write-Host "Input exists: $inputExists"
-          $iconExists = Test-Path "icone.ico"
-          Write-Host "Icon exists: $iconExists"
+          Write-Host "Icon file: icone.ico"
 
-          # Run with output capture
-          $result = & $ps2exeScript `
+          # Run ps2exe directly so output shows in the log
+          & $ps2exeScript `
             -inputFile "OnePace-Launcher-Janela.ps1" `
             -outputFile "OnePace-Launcher.exe" `
             -noConsole `
@@ -60,18 +56,15 @@ jobs:
             -description "Launcher One Pace com legendas PT-BR" `
             -version "${{ github.event.inputs.version || github.ref_name }}" `
             -icon "icone.ico" `
-            -requireAdmin 2>&1
+            -requireAdmin
 
-          Write-Host "ps2exe output:"
-          $result | ForEach-Object { Write-Host "  $_" }
-
-          $exitCode = $LASTEXITCODE
-          Write-Host "Exit code: $exitCode"
-
-          if ($exitCode -ne 0) {
-            Write-Error "ps2exe failed with exit code $exitCode"
-            exit $exitCode
+          $ok = $?
+          if (-not $ok) {
+            Write-Error "ps2exe failed!"
+            exit 1
           }
+
+          Write-Host "ps2exe completed successfully"
 
       - name: Debug - verify .exe was created
         shell: pwsh
