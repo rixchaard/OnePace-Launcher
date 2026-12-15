@@ -1,70 +1,181 @@
 # One Pace Launcher
 
-Launcher desktop para **One Pace** (versão PT-BR) — baixa episódios via Nyaa, junta legendas e abre no VLC.
+**Assista One Pace em PT-BR sem complicação.**
+
+O One Pace Launcher é um aplicativo para Windows que facilita a busca, o download e a preparação dos episódios do projeto [One Pace](https://onepace.net/), com suporte a legendas em português brasileiro.
+
+Pesquise episódios, baixe torrents, importe legendas `.ass` e prepare seus vídeos para assistir em poucos passos.
+
+---
 
 ## Funcionalidades
 
-- **Busca no Nyaa** via RSS (episódios individuais + packs como Onigashima)
-- **Download** com aria2c (suporta `.torrent` e magnet links)
-- **Juntar legendas PT-BR** nos MKVs com mkvmerge (embute fontes)
-- **Atualizar fontes** extraídas dos próprios vídeos
-- **Interface visual** no Microsoft Edge (modo `--app`)
-- **Status por episódio**: OK (PT-BR embutida) | Falta juntar | Sem .ass
+- **Busca de episódios:** pesquisa episódios e packs do One Pace no Nyaa.
+- **Download integrado:** utiliza aria2 para baixar torrents e magnet links.
+- **Seleção de arquivos:** permite escolher episódios específicos de um torrent quando disponível.
+- **Legendas PT-BR:** importa arquivos `.ass` ou `.zip` e incorpora as legendas aos vídeos.
+- **Fontes:** extrai automaticamente as fontes incorporadas nos episódios.
+- **Organização:** identifica episódios baixados e apresenta o status das legendas.
+- **Reprodução:** abre a pasta de episódios diretamente no VLC.
+- **Instalação de requisitos:** instala FFmpeg, MKVToolNix e aria2 pelo Winget.
 
-## Requisitos
+## Download
 
-Instale via winget (opção 5 do menu "Instalar requisitos"):
-- FFmpeg (`ffprobe`)
-- MKVToolNix (`mkvmerge`, `mkvextract`)
-- aria2 (`aria2c`)
-- VLC Player
+Acesse a página de Releases para baixar a versão mais recente:
+
+**[Baixar One Pace Launcher](https://github.com/rixchaard/OnePace-Launcher/releases/latest)**
+
+Baixe o arquivo `OnePace-Launcher.exe` e execute-o no Windows.
+
+> O Windows poderá solicitar confirmação de administrador na primeira execução.
 
 ## Como usar
 
-1. Coloque o `.exe` (ou `.ps1`) na pasta dos episódios One Pace
-2. Pastas `Legendas/` e `Fontes/` devem estar ao lado
-3. Execute → abre janela no Edge
-4. **Baixar** → escolha saga/arco → marque episódios → **BAIXAR**
-5. **Início** → **Episódios novos** (ou "Juntar legendas") → embute PT-BR + fontes
-6. **▶ ASSISTIR** → abre VLC na pasta
+### 1. Prepare sua pasta
 
-## Estrutura esperada
+Coloque o executável em uma pasta onde deseja armazenar seus episódios.
 
-```
-OnePace-Launcher.exe
-Episodios/           # seus .mkv aqui (ou na raiz)
-Legendas/
-  Arco 32 - Wano/
-    Onigashima Paced/
-      [1000] Onigashima 20 - Straw Hat Luffy.ass
-      ...
-Fontes/              # fontes .ttf/.otf extraídas
-Capas/               # (opcional) capas .png dos arcos
-icone.ico            # ícone do app
+Exemplo:
+
+```text
+One Pace/
+├── OnePace-Launcher.exe
+├── Episodios/
+├── Legendas/
+└── Fontes/
 ```
 
-## Onigashima (pack completo)
+A pasta `Episodios` é opcional. Se existir, os vídeos serão armazenados nela. Caso contrário, o launcher utiliza a própria pasta do programa.
 
-O arco Onigashima no Nyaa é **um único torrent "Full Batch"**. O launcher:
-- Encontra o pack via busca multi-termo (`Onigashima`, `Onigashima Paced`, etc.)
-- **Futuro**: preview dos arquivos do torrent + seleção individual (`--select-file`)
+### 2. Instale os requisitos
 
-## Compilar .exe
+Abra o launcher e acesse a aba **Início**.
 
-```powershell
-ps2exe -inputFile "OnePace-Launcher-Janela-teste.ps1" -outputFile "OnePace-Launcher.exe" -noConsole -title "One Pace Launcher" -description "Launcher One Pace com legendas PT-BR" -version 1.0.0 -icon "icone.ico" -requireAdmin
+Utilize a opção **Instalar requisitos** para instalar:
+
+- FFmpeg
+- MKVToolNix
+- aria2
+
+É necessário ter o Winget disponível no Windows.
+
+Depois da instalação, feche e abra novamente o launcher.
+
+O VLC Player também precisa estar instalado para utilizar a função de reprodução.
+
+### 3. Baixe os episódios
+
+1. Acesse a aba **Baixar**.
+2. Escolha a saga ou o arco desejado.
+3. Pesquise os episódios disponíveis.
+4. Selecione os episódios que deseja baixar.
+5. Clique em **Baixar**.
+
+Os downloads serão direcionados à pasta de episódios configurada.
+
+### 4. Importe as legendas PT-BR
+
+As legendas podem ser obtidas no projeto de legendas One Pace PT-BR:
+
+**[Acessar One Pace PT-BR](https://onepaceptbr.github.io/)**
+
+Baixe os arquivos de legenda correspondentes aos episódios e utilize o botão **Importar** na aba Baixar.
+
+O launcher aceita arquivos `.ass` e `.zip`.
+
+As legendas devem ficar organizadas dentro da pasta `Legendas`, mantendo os nomes compatíveis com os episódios.
+
+### 5. Prepare os episódios
+
+Na aba **Início**, utilize **Episódios novos**.
+
+O launcher verifica os vídeos, atualiza as fontes disponíveis e incorpora as legendas PT-BR correspondentes aos arquivos `.mkv`.
+
+Também é possível executar essas tarefas separadamente:
+
+- **Juntar legendas:** processa novamente os episódios que possuem legendas correspondentes.
+- **Atualizar fontes:** extrai as fontes incorporadas nos vídeos e organiza os arquivos na pasta `Fontes`.
+
+### 6. Assista
+
+Na aba **Início**, clique em **Assistir** para abrir a pasta de episódios no VLC Player.
+
+Pronto! Seus episódios estarão preparados para reprodução.
+
+---
+
+## Estrutura de arquivos
+
+A estrutura recomendada é:
+
+```text
+One Pace/
+├── OnePace-Launcher.exe
+├── Episodios/
+│   ├── Episodio 01.mkv
+│   └── Episodio 02.mkv
+├── Legendas/
+│   └── Arco correspondente/
+│       ├── Episodio 01.ass
+│       └── Episodio 02.ass
+└── Fontes/
+    ├── Fonte 01.ttf
+    └── Fonte 02.otf
 ```
 
-## Scripts
+- `Episodios`: armazena os vídeos baixados.
+- `Legendas`: armazena os arquivos `.ass` utilizados na incorporação.
+- `Fontes`: armazena fontes extraídas dos episódios.
 
-| Arquivo | Descrição |
-|---------|-----------|
-| `OnePace-Launcher-Janela.ps1` | Original (referência) |
-| `OnePace-Launcher-Janela-teste.ps1` | **Principal** (com fix Onigashima) |
-| `OnePace-Launcher-TestChoose.ps1` | Teste isolado: preview torrent + seleção |
+A pasta `Fontes` pode ser criada e preenchida pelo próprio launcher.
+
+## Requisitos
+
+| Componente | Finalidade |
+|---|---|
+| Windows | Sistema operacional |
+| Microsoft Edge | Interface do launcher, quando disponível |
+| Winget | Instalação dos requisitos |
+| FFmpeg | Análise dos vídeos por meio do `ffprobe` |
+| MKVToolNix | Incorporação de legendas e fontes |
+| aria2 | Download dos episódios |
+| VLC Player | Reprodução dos vídeos |
+
+## Solução de problemas
+
+**O launcher não encontra o FFmpeg ou o MKVToolNix**
+
+Utilize a opção **Instalar requisitos** na aba Início. Depois, feche e abra novamente o programa.
+
+**O launcher não encontra as legendas**
+
+Verifique se a pasta `Legendas` está ao lado do executável e se os arquivos `.ass` correspondem aos nomes dos episódios.
+
+**O botão Assistir não funciona**
+
+Verifique se o VLC Player está instalado no Windows.
+
+**O download não começa**
+
+Verifique sua conexão e se o aria2 foi instalado corretamente.
+
+---
 
 ## Créditos
 
-- Legendas PT-BR: [onepaceptbr.github.io](https://onepaceptbr.github.io/)
-- Torrents: Nyaa.si
-- One Pace Project
+Este projeto utiliza e reconhece o trabalho de:
+
+- [One Pace Project](https://onepace.net/) — projeto de edição do anime One Piece.
+- [One Pace PT-BR](https://onepaceptbr.github.io/) — projeto de legendas em português brasileiro.
+- [Nyaa](https://nyaa.si/) — catálogo de torrents.
+- [aria2](https://github.com/aria2/aria2) — ferramenta de download.
+- [MKVToolNix](https://mkvtoolnix.download/) — manipulação de arquivos MKV.
+- [FFmpeg](https://ffmpeg.org/) — ferramentas de análise e processamento de mídia.
+
+## Sobre o projeto
+
+O One Pace Launcher é um projeto independente, desenvolvido para facilitar o acesso aos episódios do One Pace com legendas PT-BR.
+
+Não é um produto oficial do One Pace Project nem possui afiliação oficial com seus responsáveis.
+
+**One Pace Launcher — menos configuração, mais One Piece.**
