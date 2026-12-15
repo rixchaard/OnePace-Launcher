@@ -46,8 +46,10 @@ jobs:
 
           Write-Host "Using ps2exe at: $ps2exeScript"
           Write-Host "Input file: OnePace-Launcher-Janela.ps1"
-          Test-Path "OnePace-Launcher-Janela.ps1" | Write-Host "Input exists: $_"
-          Test-Path "icone.ico" | Write-Host "Icon exists: $_"
+          $inputExists = Test-Path "OnePace-Launcher-Janela.ps1"
+          Write-Host "Input exists: $inputExists"
+          $iconExists = Test-Path "icone.ico"
+          Write-Host "Icon exists: $iconExists"
 
           # Run with output capture
           $result = & $ps2exeScript `
