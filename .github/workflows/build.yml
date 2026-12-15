@@ -44,7 +44,13 @@ jobs:
             exit 1
           }
 
-          & $ps2exeScript `
+          Write-Host "Using ps2exe at: $ps2exeScript"
+          Write-Host "Input file: OnePace-Launcher-Janela.ps1"
+          Test-Path "OnePace-Launcher-Janela.ps1" | Write-Host "Input exists: $_"
+          Test-Path "icone.ico" | Write-Host "Icon exists: $_"
+
+          # Run with output capture
+          $result = & $ps2exeScript `
             -inputFile "OnePace-Launcher-Janela.ps1" `
             -outputFile "OnePace-Launcher.exe" `
             -noConsole `
@@ -52,9 +58,14 @@ jobs:
             -description "Launcher One Pace com legendas PT-BR" `
             -version "${{ github.event.inputs.version || github.ref_name }}" `
             -icon "icone.ico" `
-            -requireAdmin
+            -requireAdmin 2>&1
+
+          Write-Host "ps2exe output:"
+          $result | ForEach-Object { Write-Host "  $_" }
 
           $exitCode = $LASTEXITCODE
+          Write-Host "Exit code: $exitCode"
+
           if ($exitCode -ne 0) {
             Write-Error "ps2exe failed with exit code $exitCode"
             exit $exitCode
