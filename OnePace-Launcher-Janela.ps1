@@ -109,7 +109,6 @@ function Atualizar-Fontes {
     Push-Location $tmp
     foreach ($v in $videos) {
         $n++
-        Write-Host ("[{0}/{1}] {2}" -f $n, $videos.Count, $v.Name)
         $info = (& $mkvmerge -J $v.FullName | Out-String) | ConvertFrom-Json
         $qtd = 0
         if ($info.attachments) { $qtd = ($info.attachments | Measure-Object).Count }
@@ -129,8 +128,7 @@ function Atualizar-Fontes {
 
     Write-Host ''
     if ($novas.Count -gt 0) {
-        Write-Host ("{0} fonte(s) nova(s) adicionada(s):" -f $novas.Count) -ForegroundColor Green
-        foreach ($f in $novas) { Write-Host ('  ' + $f.Name) }
+        Write-Host ("{0} fonte(s) nova(s) adicionada(s)." -f $novas.Count) -ForegroundColor Green
     } else {
         Write-Host 'Nenhuma fonte nova. A pasta Fontes ja esta completa.' -ForegroundColor Green
     }
@@ -156,6 +154,15 @@ function Juntar-Legendas {
     }
     $pastaLeg = Join-Path $base 'Legendas'
     if (-not (Test-Path -LiteralPath $pastaLeg)) {
+        # Se nao tem pasta Legendas, verificar se os videos ja tem PT-BR embutida.
+        $vidsLeg = @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' })
+        if ($Somente.Count) { $vidsLeg = @($vidsLeg | Where-Object { $Somente -contains $_.Name }) }
+        $todosTemPT = $true
+        foreach ($vv in $vidsLeg) {
+            $subsV = Get-SubsInfo 'ffprobe' $vv.FullName
+            if (-not $subsV -or (@($subsV | Where-Object { $_.pt }).Count -eq 0)) { $todosTemPT = $false; break }
+        }
+        if ($todosTemPT -and $vidsLeg.Count -gt 0) { return }
         Write-Host '[ERRO] Pasta Legendas nao encontrada ao lado deste programa.' -ForegroundColor Red
         return
     }
@@ -541,7 +548,12 @@ function Baixar-Episodios {
         $n++
         $isDefunct = [bool]($it.defunct)
         if ($isDefunct) { Write-Host ("[AVISO] Item marcado como defunct no Nyaa (pode nao ter seeders): {0}" -f $it.t) -ForegroundColor Yellow }
-        Write-Host ("[{0}/{1}] {2}" -f $n, $lista.Count, $it.t)
+        $selInfo = ''
+        if ($it.sel) {
+            $qtdSel = ($it.sel -split ',').Count
+            $selInfo = " - Selecionado $qtdSel episodio(s)"
+        }
+        Write-Host ("[{0}/{1}] {2}{3}" -f $n, $lista.Count, $it.t, $selInfo)
         $alvo = $it.u; if ($it.tf) { $alvo = $it.tf }
         # Se for link do Nyaa (view ou download), tentar extrair o magnet direto da
         # pagina de view (mesmo que o uTorrent usa). O .torrent bruto pode nao
@@ -553,19 +565,22 @@ function Baixar-Episodios {
             if ($id -gt 0) {
                 $view = 'https://nyaa.si/view/' + $id
                 $mag = Extrair-MagnetNyaa $view
-                if ($mag) { $alvo = $mag; Write-Host ("    Magnet extraido da pagina Nyaa: {0}" -f $alvo) }
-                else { Write-Host ("    Nao consegui extrair magnet, usando link direto: {0}" -f $alvo) -ForegroundColor Yellow }
+                if ($mag) { $alvo = $mag }
             }
         }
-        Write-Host ("    Baixando de: {0}" -f $alvo)
-        $extra = @(); if ($it.sel) { $extra += ('--select-file=' + $it.sel); Write-Host ('Episodios escolhidos do pack: ' + $it.sel) }
         $t0 = Get-Date
-        & $aria "--dir=$pastaVideos" --seed-time=0 --follow-torrent=mem --file-allocation=none --allow-overwrite=true --auto-file-renaming=false --summary-interval=2 --console-log-level=warn --timeout=120 --max-tries=3 --connect-timeout=30 @extra $alvo
+        $extra = @(); if ($it.sel) { $extra += ('--select-file=' + $it.sel) }
+        $saidaAria = & $aria "--dir=$pastaVideos" --seed-time=0 --follow-torrent=mem --file-allocation=none --allow-overwrite=true --auto-file-renaming=false --summary-interval=2 --console-log-level=warn --timeout=120 --max-tries=3 --connect-timeout=30 @extra $alvo 2>&1
         $t1 = Get-Date
         $dur = [int](($t1 - $t0).TotalSeconds)
-        Write-Host ("    saiu com codigo {0} depois de {1}s" -f $LASTEXITCODE, $dur)
-        if ($LASTEXITCODE -eq 0) { $ok++; Mover-Pack -Root ([string]$it.root) -Desde $inicio }
-        else { Write-Host ("[ERRO] Falhou: " + $it.t) -ForegroundColor Red }
+        if ($LASTEXITCODE -ne 0) {
+            $saidaAria | ForEach-Object { if ($_ -match '^(gid|====|Status|\(OK\)|Download Results)') { } else { Write-Host "    $_" } }
+            Write-Host ("    saiu com codigo {0} depois de {1}s" -f $LASTEXITCODE, $dur)
+            Write-Host ("[ERRO] Falhou: " + $it.t) -ForegroundColor Red
+        } else {
+            Write-Host ("    OK ({0}s)" -f $dur)
+            $ok++; Mover-Pack -Root ([string]$it.root) -Desde $inicio
+        }
     }
     Write-Host ''
     Write-Host ("Baixados: {0} de {1}." -f $ok, $n) -ForegroundColor Green
