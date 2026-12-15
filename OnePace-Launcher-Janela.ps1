@@ -570,12 +570,19 @@ function Baixar-Episodios {
         }
         $t0 = Get-Date
         $extra = @(); if ($it.sel) { $extra += ('--select-file=' + $it.sel) }
-        $saidaAria = & $aria "--dir=$pastaVideos" --seed-time=0 --follow-torrent=mem --file-allocation=none --allow-overwrite=true --auto-file-renaming=false --summary-interval=2 --console-log-level=warn --timeout=120 --max-tries=3 --connect-timeout=30 @extra $alvo 2>&1
+        $saidaAria = & $aria "--dir=$pastaVideos" --seed-time=0 --follow-torrent=mem --file-allocation=none --allow-overwrite=true --auto-file-renaming=false --summary-interval=2 --console-log-level=warn --timeout=120 --max-tries=3 --connect-timeout=30 --check-integrity=true @extra $alvo 2>&1
         $t1 = Get-Date
         $dur = [int](($t1 - $t0).TotalSeconds)
-        if ($LASTEXITCODE -ne 0) {
+        # Verifica se o arquivo de destino realmente existe e nao esta vazio (aria2 pode sair com 0
+        # mesmo sem baixar nada valido quando nao ha seeders ou o indice do select-file esta errado).
+        $arquivoEsperado = $it.t -replace '^\[One Pace\]\[', '' -replace '\]$', ''
+        $arquivoEsperado = ($arquivoEsperado -split '\]')[-1].Trim()
+        $caminhoArq = Join-Path $pastaVideos $arquivoEsperado
+        $arquivoValido = (Test-Path -LiteralPath $caminhoArq -PathType Leaf) -and ((Get-Item -LiteralPath $caminhoArq).Length -gt 0)
+        if ($LASTEXITCODE -ne 0 -or -not $arquivoValido) {
             $saidaAria | ForEach-Object { if ($_ -match '^(gid|====|Status|\(OK\)|Download Results)') { } else { Write-Host "    $_" } }
             Write-Host ("    saiu com codigo {0} depois de {1}s" -f $LASTEXITCODE, $dur)
+            if (-not $arquivoValido) { Write-Host ("    [AVISO] Arquivo nao gerado ou vazio: {0}" -f $arquivoEsperado) -ForegroundColor Yellow }
             Write-Host ("[ERRO] Falhou: " + $it.t) -ForegroundColor Red
         } else {
             Write-Host ("    OK ({0}s)" -f $dur)
