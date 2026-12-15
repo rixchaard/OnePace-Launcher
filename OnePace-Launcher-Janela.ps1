@@ -15,8 +15,6 @@ function Write-Host {
 }
 $mkvDirPadrao = 'C:\Program Files\MKVToolNix'
 
-<<<<<<< HEAD
-=======
 function Update-Path {
     $sistema = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $usuario = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -27,7 +25,6 @@ function Update-Path {
     }
 }
 
->>>>>>> 8d70513 (feat: initial commit - One Pace Launcher)
 # Fontes arabes: nao servem para legenda em portugues, nao entram na pasta Fontes
 $ignorar = @(
     'A Noor.ttf', 'Aldhabi.ttf', 'Alnaqaaa R.ttf', 'Bahij_Nassim-Bold.ttf',
@@ -37,12 +34,6 @@ $ignorar = @(
 
 function Find-Tool {
     param([string]$Nome)
-<<<<<<< HEAD
-    $p = Join-Path $mkvDirPadrao $Nome
-    if (Test-Path -LiteralPath $p) { return $p }
-    $c = Get-Command $Nome -ErrorAction SilentlyContinue
-    if ($c) { return $c.Source }
-=======
 
     # Locais comuns: instalacao tradicional, WinGet Links e PATH atualizado.
     $candidatos = @()
@@ -74,7 +65,6 @@ function Find-Tool {
     }
     $c = Get-Command $Nome -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($c) { if ($c.Source) { return $c.Source }; if ($c.Path) { return $c.Path } }
->>>>>>> 8d70513 (feat: initial commit - One Pace Launcher)
     return $null
 }
 
@@ -244,17 +234,6 @@ function Juntar-Legendas {
 function Instalar-Requisitos {
     Write-Host ''
     Write-Host '=== Instalando requisitos ===' -ForegroundColor Cyan
-<<<<<<< HEAD
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        Write-Host '[ERRO] winget nao encontrado. Atualize o "Instalador de Aplicativo" na Microsoft Store.' -ForegroundColor Red
-        return
-    }
-    winget install --id Gyan.FFmpeg -e --accept-package-agreements --accept-source-agreements
-    winget install --id MoritzBunkus.MKVToolNix -e --accept-package-agreements --accept-source-agreements
-    winget install --id aria2.aria2 -e --accept-package-agreements --accept-source-agreements
-    Write-Host ''
-    Write-Host 'Pronto. Feche este programa e abra de novo para o Windows enxergar o ffprobe.' -ForegroundColor Green
-=======
     $wg = Get-Command winget.exe -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $wg) { $wg = Get-Command winget -ErrorAction SilentlyContinue | Select-Object -First 1 }
     if (-not $wg) {
@@ -289,7 +268,6 @@ function Instalar-Requisitos {
     } else {
         Write-Host '[AVISO] A instalacao terminou, mas ainda falta localizar um ou mais executaveis. Confira as mensagens acima e tente novamente.' -ForegroundColor Yellow
     }
->>>>>>> 8d70513 (feat: initial commit - One Pace Launcher)
 }
 function Mover-Pack {
     # Torrent de pack cria uma pasta com os episodios dentro: traz os .mkv para a pasta dos videos.
@@ -586,10 +564,6 @@ function Get-Episodios {
         if (-not $script:CachePT.ContainsKey($k)) {
             if ($sondados -ge 4) { $resto++; $r += [pscustomobject]@{ n = $v.Name; s = 'chk' }; continue }
             $sondados++
-<<<<<<< HEAD
-            $t = @(& ffprobe -v error -select_streams s -show_entries stream_tags=title -of csv=p=0 $v.FullName 2>$null)
-            $script:CachePT[$k] = [bool]($t -contains 'PT-BR'); $mudou = $true
-=======
             $ffprobe = Find-Tool-Local 'ffprobe.exe'
             if ($ffprobe) {
                 $t = @(& $ffprobe -v error -select_streams s -show_entries stream_tags=title -of csv=p=0 $v.FullName 2>$null)
@@ -597,7 +571,6 @@ function Get-Episodios {
             }
             # Sem ffprobe, nao grava falso no cache: apos instalar, a analise sera refeita.
             $mudou = $true
->>>>>>> 8d70513 (feat: initial commit - One Pace Launcher)
         }
         $novo[$k] = $script:CachePT[$k]
         $a = @($ass | Where-Object { $v.Name.Contains(' ' + $_.BaseName + ' [') }).Count -gt 0
@@ -614,9 +587,6 @@ function Get-Episodios {
 }
 
 function Update-Path {
-<<<<<<< HEAD
-    $env:Path = [Environment]::ExpandEnvironmentVariables([Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User'))
-=======
     $sistema = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $usuario = [Environment]::GetEnvironmentVariable('Path', 'User')
     $env:Path = [Environment]::ExpandEnvironmentVariables(($sistema + ';' + $usuario))
@@ -648,7 +618,6 @@ function Find-Tool-Local([string]$Nome) {
     $c = Get-Command $Nome -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($c) { if ($c.Source) { return $c.Source }; if ($c.Path) { return $c.Path } }
     return $null
->>>>>>> 8d70513 (feat: initial commit - One Pace Launcher)
 }
 
 function Start-Tarefa([string]$Cmd, [hashtable]$Vars = @{}) {
@@ -915,15 +884,9 @@ $last = Get-Date; $seen = $false
             }
             '/api/req' {
                 Update-Path
-<<<<<<< HEAD
-                $mk = (Test-Path -LiteralPath 'C:\Program Files\MKVToolNix\mkvmerge.exe') -or [bool](Get-Command mkvmerge.exe -ErrorAction SilentlyContinue)
-                $ff = [bool](Get-Command ffprobe -ErrorAction SilentlyContinue)
-                $ar = [bool](Get-Command aria2c.exe -ErrorAction SilentlyContinue)
-=======
                 $ff = [bool](Find-Tool-Local 'ffprobe.exe')
                 $mk = [bool](Find-Tool-Local 'mkvmerge.exe')
                 $ar = [bool](Find-Tool-Local 'aria2c.exe')
->>>>>>> 8d70513 (feat: initial commit - One Pace Launcher)
                 Send $ctx (@{ ffmpeg = $ff; mkv = $mk; aria = $ar } | ConvertTo-Json -Compress)
             }
             '/api/buscar' {
