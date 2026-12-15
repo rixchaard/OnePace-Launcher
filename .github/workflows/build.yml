@@ -21,11 +21,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup PowerShell
-        uses: actions/setup-powershell@v1
-        with:
-          version: 'latest'
-
       - name: Install ps2exe
         run: |
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
