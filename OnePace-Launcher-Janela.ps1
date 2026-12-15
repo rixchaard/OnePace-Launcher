@@ -248,6 +248,67 @@ function Juntar-Legendas {
 # ------------------------------------------------------------
 #  Requisitos e downloads
 # ------------------------------------------------------------
+function Test-Elevado {
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        return (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { return $false }
+}
+
+# O WinGet recusa pacotes de escopo de usuario em processo elevado
+# (erro -1978335107 / 0x8A15007D). Esta funcao roda o winget com o token NORMAL
+# do usuario, via tarefa agendada de privilegio limitado. O codigo de saida
+# fica em $global:CodigoWingetNE (nao usa return porque Write-Host emite saida).
+function Invoke-WingetNaoElevado {
+    param([string]$WingetPath, [string]$Id, [string]$Escopo = 'user')
+    $global:CodigoWingetNE = -1
+    $tag = [guid]::NewGuid().ToString('N')
+    $log = Join-Path $env:TEMP ('onepace_winget_' + $tag + '.log')
+    $bat = Join-Path $env:TEMP ('onepace_winget_' + $tag + '.cmd')
+    $tarefa = 'OnePace-Winget-' + $tag
+    $escopoArg = ''
+    if ($Escopo) { $escopoArg = ' --scope ' + $Escopo }
+    $linhas = @(
+        '@echo off',
+        'chcp 65001 >nul',
+        ('"' + $WingetPath + '" install --id ' + $Id + ' -e' + $escopoArg + ' --accept-package-agreements --accept-source-agreements --disable-interactivity > "' + $log + '" 2>&1'),
+        ('echo EXITCODE=%errorlevel%>> "' + $log + '"')
+    )
+    try {
+        Set-Content -LiteralPath $bat -Value $linhas -Encoding ASCII
+        $usuario = $env:USERDOMAIN + '\' + $env:USERNAME
+        $acao = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/c "' + $bat + '"')
+        $princ = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Limited
+        Register-ScheduledTask -TaskName $tarefa -Action $acao -Principal $princ -Force | Out-Null
+        Start-ScheduledTask -TaskName $tarefa
+        $limite = (Get-Date).AddMinutes(10)
+        $pronto = $false
+        while (-not $pronto -and (Get-Date) -lt $limite) {
+            Start-Sleep -Seconds 2
+            try {
+                if (Test-Path -LiteralPath $log) {
+                    $pronto = [bool](Select-String -LiteralPath $log -Pattern '^EXITCODE=' -Quiet)
+                }
+            } catch {}
+        }
+        if (Test-Path -LiteralPath $log) {
+            foreach ($l in @(Get-Content -LiteralPath $log -Encoding UTF8)) {
+                if ($l -match '^EXITCODE=(-?\d+)') { $global:CodigoWingetNE = [int]$Matches[1]; continue }
+                if ($l -match '^[\s\-\\|/]*$') { continue }
+                if ($l -match '[\u2588\u2592]') { continue }
+                Write-Host ('  ' + $l)
+            }
+        } else {
+            Write-Host '[AVISO] O WinGet sem elevacao nao gerou saida (tempo esgotado).' -ForegroundColor Yellow
+        }
+    } catch {
+        Write-Host ('[AVISO] Falha ao executar o WinGet sem elevacao: ' + $_.Exception.Message) -ForegroundColor Yellow
+    } finally {
+        Unregister-ScheduledTask -TaskName $tarefa -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $bat, $log -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Instalar-Requisitos {
     Write-Host ''
     Write-Host '=== Instalando requisitos ===' -ForegroundColor Cyan
@@ -258,6 +319,7 @@ function Instalar-Requisitos {
         return
     }
     $wingetPath = if ($wg.Source) { $wg.Source } elseif ($wg.Path) { $wg.Path } else { 'winget' }
+    $elevado = Test-Elevado
     $pacotes = @(
         @{ Id = 'Gyan.FFmpeg'; Nome = 'FFmpeg'; Arquivos = @('ffmpeg.exe', 'ffprobe.exe') },
         @{ Id = 'MoritzBunkus.MKVToolNix'; Nome = 'MKVToolNix'; Arquivos = @('mkvmerge.exe', 'mkvextract.exe') },
@@ -265,14 +327,38 @@ function Instalar-Requisitos {
     )
     foreach ($pacote in $pacotes) {
         Write-Host ('Instalando/verificando ' + $pacote.Nome + '...') -ForegroundColor Cyan
-        # FFmpeg e aria2 devem ser instalados no perfil do usuario. MKVToolNix
-        # mantem o escopo padrao para respeitar instalacoes existentes.
-        if ($pacote.Id -in @('Gyan.FFmpeg', 'aria2.aria2')) {
-            & $wingetPath install --id $pacote.Id -e --scope user --accept-package-agreements --accept-source-agreements
-        } else {
-            & $wingetPath install --id $pacote.Id -e --accept-package-agreements --accept-source-agreements
+        Update-Path
+        $faltam = @($pacote.Arquivos | Where-Object { -not (Find-Tool $_) })
+        if ($faltam.Count -eq 0) {
+            Write-Host ('[OK] ' + $pacote.Nome + ' ja esta instalado.') -ForegroundColor Green
+            continue
         }
-        $codigo = $LASTEXITCODE
+        $codigo = 0
+        # FFmpeg e aria2 sao pacotes de escopo de usuario. MKVToolNix usa o escopo padrao.
+        $escopoUsuario = ($pacote.Id -in @('Gyan.FFmpeg', 'aria2.aria2'))
+        if ($elevado) {
+            if ($escopoUsuario) {
+                Write-Host '  Executando como administrador: rodando o WinGet sem elevacao...'
+                Invoke-WingetNaoElevado $wingetPath $pacote.Id 'user'
+                $codigo = $global:CodigoWingetNE
+            } else {
+                & $wingetPath install --id $pacote.Id -e --accept-package-agreements --accept-source-agreements
+                $codigo = $LASTEXITCODE
+                Update-Path
+                if (@($pacote.Arquivos | Where-Object { -not (Find-Tool $_) }).Count -gt 0) {
+                    Write-Host '  Nova tentativa: rodando o WinGet sem elevacao...'
+                    Invoke-WingetNaoElevado $wingetPath $pacote.Id ''
+                    $codigo = $global:CodigoWingetNE
+                }
+            }
+        } else {
+            if ($escopoUsuario) {
+                & $wingetPath install --id $pacote.Id -e --scope user --accept-package-agreements --accept-source-agreements
+            } else {
+                & $wingetPath install --id $pacote.Id -e --accept-package-agreements --accept-source-agreements
+            }
+            $codigo = $LASTEXITCODE
+        }
         Update-Path
         $faltam = @($pacote.Arquivos | Where-Object { -not (Find-Tool $_) })
         if ($faltam.Count -eq 0) {
