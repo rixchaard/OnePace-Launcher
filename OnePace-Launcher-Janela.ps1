@@ -535,6 +535,63 @@ function Extrair-MagnetNyaa([string]$Url) {
     return $null
 }
 
+# --- Download de episodios escolhidos dentro de um pack ---
+# O aria2 baixa por "pieces", e um piece pode cruzar a fronteira entre dois episodios. Por isso, ao escolher so o
+# episodio 1, ele grava tambem um pedaco do episodio 2 (documentado no manual do aria2: "os arquivos adjacentes
+# ao selecionado tambem podem ser baixados"). O episodio 2 fica na pasta do pack, parcial, e nao pode ir para a
+# pasta dos videos. Estas funcoes usam o que o torrent informa (nome e tamanho) para mover so o que foi escolhido.
+function Expandir-Indices([string]$S) {
+    $r = @()
+    foreach ($p in ($S -split ',')) {
+        if ($p -match '^\s*(\d+)\s*-\s*(\d+)\s*$') { $r += ([int]$matches[1])..([int]$matches[2]) }
+        elseif ($p -match '^\s*(\d+)\s*$') { $r += [int]$matches[1] }
+    }
+    return $r
+}
+
+function Ler-TorrentArquivos([string]$Tf) {
+    $r = @(); $cur = $null
+    $aria = Find-Tool 'aria2c.exe'
+    if (-not $aria -or -not $Tf -or -not (Test-Path -LiteralPath $Tf)) { return $r }
+    foreach ($ln in @(& $aria -S $Tf 2>$null)) {
+        if ($ln -match '^\s*(\d+)\|(.+)$') {
+            $cur = [pscustomobject]@{ i = [int]$matches[1]; p = ($matches[2].Trim() -replace '^\./', ''); len = [int64]0 }
+            $r += $cur
+        } elseif ($cur -and $ln -match '\(([\d,]+)\)') { $cur.len = [int64](($matches[1]) -replace ',', ''); $cur = $null }
+    }
+    return $r
+}
+
+function Concluir-Pack {
+    # Resultado em $global:PackOk (Write-Host emite saida, entao nao da para usar return).
+    param([string]$Root, $Esperados)
+    $global:PackOk = $false
+    $d = Join-Path $pastaVideos $Root
+    if (-not $Root -or -not (Test-Path -LiteralPath $d)) { Write-Host '    [ERRO] Pasta do pack nao encontrada.' -ForegroundColor Red; return }
+    $todos = @(Get-ChildItem -LiteralPath $d -Recurse -File)
+    $mov = 0; $ruim = 0
+    foreach ($e in @($Esperados)) {
+        $nome = ($e.p -split '/')[-1]
+        $f = $todos | Where-Object { $_.Name -eq $nome -and ($e.len -le 0 -or $_.Length -eq $e.len) } | Select-Object -First 1
+        if (-not $f -and $e.len -gt 0) { $f = $todos | Where-Object { $_.Length -eq $e.len } | Select-Object -First 1 }   # nome com acento
+        if (-not $f) { Write-Host ('    [ERRO] Incompleto ou ausente: ' + $nome) -ForegroundColor Red; $ruim++; continue }
+        if ($f.Extension -ne '.mkv') { continue }
+        $dest = Join-Path $pastaVideos $f.Name
+        if (Test-Path -LiteralPath $dest) {
+            if ($e.len -le 0 -or (Get-Item -LiteralPath $dest).Length -ge $e.len) { Write-Host ('    [AVISO] Ja existe, mantido: ' + $f.Name) -ForegroundColor DarkYellow; continue }
+            Remove-Item -LiteralPath $dest -Force   # copia anterior incompleta (de um download antigo)
+        }
+        [System.IO.File]::Move($f.FullName, $dest); $mov++
+    }
+    if ($ruim -eq 0) {
+        # o que sobrou na pasta do pack sao pedacos dos episodios vizinhos que nao foram escolhidos
+        Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath ($d + '.aria2') -Force -ErrorAction SilentlyContinue   # arquivo de controle do aria2
+        $global:PackOk = $true
+    }
+    Write-Host ('    {0} episodio(s) conferido(s) e movido(s)' -f $mov) -ForegroundColor Cyan
+}
+
 function Baixar-Episodios {
     # Itens: t (titulo), u (torrent/magnet), tf (.torrent local, opcional), sel (indices "1,3,5", opcional), root (pasta do pack, opcional)
     param($Itens)
@@ -569,24 +626,38 @@ function Baixar-Episodios {
             }
         }
         $t0 = Get-Date
-        $extra = @(); if ($it.sel) { $extra += ('--select-file=' + $it.sel) }
-        $saidaAria = & $aria "--dir=$pastaVideos" --seed-time=0 --follow-torrent=mem --file-allocation=none --allow-overwrite=true --auto-file-renaming=false --summary-interval=2 --console-log-level=warn --timeout=120 --max-tries=3 --connect-timeout=30 --check-integrity=true @extra $alvo 2>&1
+        $extra = @(); if ($it.sel) { $extra += ('--select-file=' + $it.sel); $extra += '--bt-remove-unselected-file=true' }
+        $saidaAria = New-Object System.Collections.Generic.List[string]
+        & $aria "--dir=$pastaVideos" --seed-time=0 --follow-torrent=mem --file-allocation=none --allow-overwrite=true --auto-file-renaming=false --summary-interval=2 --console-log-level=warn --timeout=120 --max-tries=3 --connect-timeout=30 --check-integrity=true @extra $alvo 2>&1 | ForEach-Object { $l = [string]$_; [void]$saidaAria.Add($l); $l }
         $t1 = Get-Date
         $dur = [int](($t1 - $t0).TotalSeconds)
-        # Verifica se o arquivo de destino realmente existe e nao esta vazio (aria2 pode sair com 0
-        # mesmo sem baixar nada valido quando nao ha seeders ou o indice do select-file esta errado).
-        $arquivoEsperado = $it.t -replace '^\[One Pace\]\[', '' -replace '\]$', ''
-        $arquivoEsperado = ($arquivoEsperado -split '\]')[-1].Trim()
-        $caminhoArq = Join-Path $pastaVideos $arquivoEsperado
-        $arquivoValido = (Test-Path -LiteralPath $caminhoArq -PathType Leaf) -and ((Get-Item -LiteralPath $caminhoArq).Length -gt 0)
-        if ($LASTEXITCODE -ne 0 -or -not $arquivoValido) {
-            $saidaAria | ForEach-Object { if ($_ -match '^(gid|====|Status|\(OK\)|Download Results)') { } else { Write-Host "    $_" } }
-            Write-Host ("    saiu com codigo {0} depois de {1}s" -f $LASTEXITCODE, $dur)
-            if (-not $arquivoValido) { Write-Host ("    [AVISO] Arquivo nao gerado ou vazio: {0}" -f $arquivoEsperado) -ForegroundColor Yellow }
+        # Confere o resultado pelo que o torrent diz que deveria existir (nome e tamanho), nao pelo titulo.
+        $codigo = $LASTEXITCODE
+        $concluiu = ($codigo -eq 0); $detalhe = ''
+        if ($concluiu -and $it.tf -and $it.sel) {
+            $idx = Expandir-Indices ([string]$it.sel)
+            $esp = @(Ler-TorrentArquivos ([string]$it.tf) | Where-Object { $idx -contains $_.i })
+            if ($esp.Count -eq 0) { $concluiu = $false; $detalhe = 'nao consegui conferir os arquivos do torrent' }
+            else {
+                Concluir-Pack -Root ([string]$it.root) -Esperados $esp
+                $concluiu = [bool]$global:PackOk
+                if (-not $concluiu) { $detalhe = 'episodio incompleto: nada foi movido para a pasta dos videos' }
+            }
+        } elseif ($concluiu -and ([string]$it.t) -like '*.mkv') {
+            $p = Join-Path $pastaVideos ([string]$it.t)
+            $novo = @(Get-ChildItem -LiteralPath $pastaVideos -File | Where-Object { $_.Extension -eq '.mkv' -and $_.LastWriteTime -ge $t0.AddSeconds(-2) -and $_.Length -gt 0 })
+            if (-not ((Test-Path -LiteralPath $p -PathType Leaf) -and (Get-Item -LiteralPath $p).Length -gt 0) -and $novo.Count -eq 0) { $concluiu = $false; $detalhe = 'arquivo nao gerado ou vazio' }
+        } elseif ($concluiu) {
+            Mover-Pack -Root ([string]$it.root) -Desde $inicio
+        }
+        if (-not $concluiu) {
+            $saidaAria | ForEach-Object { if ($_ -match '^(gid|====|Status|\(OK\)|Download Results|\*\*\* Download Progress|\[#)') { } else { Write-Host "    $_" } }
+            Write-Host ("    saiu com codigo {0} depois de {1}s" -f $codigo, $dur)
+            if ($detalhe) { Write-Host ("    [AVISO] {0}" -f $detalhe) -ForegroundColor Yellow }
             Write-Host ("[ERRO] Falhou: " + $it.t) -ForegroundColor Red
         } else {
             Write-Host ("    OK ({0}s)" -f $dur)
-            $ok++; Mover-Pack -Root ([string]$it.root) -Desde $inicio
+            $ok++
         }
     }
     Write-Host ''
