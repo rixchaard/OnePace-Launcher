@@ -289,12 +289,13 @@ function Juntar-Legendas {
 
     if ($Somente.Count) {
         $videos = @($videos | Where-Object { $Somente -contains $_.Name })
-        $legs = @($legs | Where-Object { $b = $_.BaseName; @($videos | Where-Object { $_.Name.Contains(' ' + $b + ' [') }).Count -gt 0 })
+        $legs = @($legs | Where-Object { $b = $_.BaseName; @($videos | Where-Object { $n = $_.Name; $n.Contains(' ' + $b + ' [') -or $n.Contains(' ' + $b + ' - ') -or $n.EndsWith(' ' + $b + '.mkv') }).Count -gt 0 })
     }
     $ok = 0; $falha = 0; $semVideo = 0
     foreach ($leg in $legs) {
         $chave = ' ' + $leg.BaseName + ' ['
-        $alvos = @($videos | Where-Object { $_.Name.Contains($chave) })
+        $bn = $leg.BaseName
+        $alvos = @($videos | Where-Object { $n = $_.Name; $n.Contains($chave) -or $n.Contains(' ' + $bn + ' - ') -or $n.EndsWith(' ' + $bn + '.mkv') })
         if ($alvos.Count -eq 0) {
             Write-Host ''
             Write-Host ("[AVISO] Sem video para: " + $leg.Name) -ForegroundColor DarkYellow
@@ -613,7 +614,8 @@ function Mover-Pack {
     }
     foreach ($d in $pastas) {
         $movidos = 0
-        foreach ($f in @(Get-ChildItem -LiteralPath $d.FullName -Recurse -File | Where-Object { $_.Extension -eq '.mkv' })) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $d.FullName -Recurse -File | Where-Object { @('.mkv', '.mp4', '.m4v', '.mov', '.avi', '.webm', '.ts', '.wmv', '.flv') -contains $_.Extension.ToLower() })) {
+            if ($f.Extension -ne '.mkv') { Converter-Para-Mkv -Origem $f; if ($global:ConvOk) { $movidos++ }; continue }
             $dest = Join-Path $pastaVideos $f.Name
             if (Test-Path -LiteralPath $dest) { Write-Host ("[AVISO] Ja existe, mantido: " + $f.Name) -ForegroundColor DarkYellow; continue }
             [System.IO.File]::Move($f.FullName, $dest); $movidos++
@@ -665,6 +667,29 @@ function Ler-TorrentArquivos([string]$Tf) {
     return $r
 }
 
+# Videos que um pack pode trazer. O resto do programa so le .mkv, entao os outros formatos viram .mkv (remux, sem reencodar).
+$global:ExtVideo = @('.mkv', '.mp4', '.m4v', '.mov', '.avi', '.webm', '.ts', '.wmv', '.flv')
+function Converter-Para-Mkv {
+    # Resultado em $global:ConvOk. Se nao der para converter, o arquivo e MANTIDO como esta (nunca apagado).
+    param($Origem)
+    $global:ConvOk = $false
+    $dest = Join-Path $pastaVideos ($Origem.BaseName + '.mkv')
+    if (Test-Path -LiteralPath $dest) { Write-Host ('    [AVISO] Ja existe, mantido: ' + [IO.Path]::GetFileName($dest)) -ForegroundColor DarkYellow; $global:ConvOk = $true; return }
+    $mm = Find-Tool 'mkvmerge.exe'
+    if ($mm) {
+        & $mm -o $dest $Origem.FullName | Out-Null
+        if ($LASTEXITCODE -lt 2 -and (Test-Path -LiteralPath $dest) -and (Get-Item -LiteralPath $dest).Length -gt 0) {
+            Remove-Item -LiteralPath $Origem.FullName -Force
+            $global:ConvOk = $true; return
+        }
+        Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+    }
+    $alt = Join-Path $pastaVideos $Origem.Name
+    if (-not (Test-Path -LiteralPath $alt)) { [System.IO.File]::Move($Origem.FullName, $alt) }
+    Write-Host ('    [AVISO] Nao consegui converter para .mkv; mantido como ' + $Origem.Name) -ForegroundColor Yellow
+    $global:ConvOk = $true
+}
+
 function Concluir-Pack {
     # Resultado em $global:PackOk (Write-Host emite saida, entao nao da para usar return).
     param([string]$Root, $Esperados)
@@ -678,13 +703,17 @@ function Concluir-Pack {
         $f = $todos | Where-Object { $_.Name -eq $nome -and ($e.len -le 0 -or $_.Length -eq $e.len) } | Select-Object -First 1
         if (-not $f -and $e.len -gt 0) { $f = $todos | Where-Object { $_.Length -eq $e.len } | Select-Object -First 1 }   # nome com acento
         if (-not $f) { Write-Host ('    [ERRO] Incompleto ou ausente: ' + $nome) -ForegroundColor Red; $ruim++; continue }
-        if ($f.Extension -ne '.mkv') { continue }
+        if ($f.Extension -ne '.mkv') {
+            if ($global:ExtVideo -notcontains $f.Extension.ToLower()) { continue }   # extras (nfo, legenda) ficam de fora
+            try { Converter-Para-Mkv -Origem $f; if ($global:ConvOk) { $mov++ } else { $ruim++ } } catch { Write-Host ('    [ERRO] Nao consegui mover: ' + $f.Name) -ForegroundColor Red; $ruim++ }
+            continue
+        }
         $dest = Join-Path $pastaVideos $f.Name
         if (Test-Path -LiteralPath $dest) {
             if ($e.len -le 0 -or (Get-Item -LiteralPath $dest).Length -ge $e.len) { Write-Host ('    [AVISO] Ja existe, mantido: ' + $f.Name) -ForegroundColor DarkYellow; continue }
             Remove-Item -LiteralPath $dest -Force   # copia anterior incompleta (de um download antigo)
         }
-        [System.IO.File]::Move($f.FullName, $dest); $mov++
+        try { [System.IO.File]::Move($f.FullName, $dest); $mov++ } catch { Write-Host ('    [ERRO] Nao consegui mover: ' + $f.Name) -ForegroundColor Red; $ruim++ }
     }
     if ($ruim -eq 0) {
         # o que sobrou na pasta do pack sao pedacos dos episodios vizinhos que nao foram escolhidos
@@ -882,7 +911,7 @@ const C={Red:'#f87171',Green:'#4ade80',Yellow:'#facc15',DarkYellow:'#fbbf24',Cya
 const csrc=v=>/^https?:/i.test(v)?v:'/capa?f='+encodeURIComponent(v);
 
 /* ---------- capas e cards ---------- */
-function arcCount(q){const re=new RegExp('\\] ('+q.split('|').map(a=>a.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')[^\\[]*\\[');return EPS.filter(x=>re.test(x.n)).length}
+function arcCount(q){const re=new RegExp('\\] ('+q.split('|').map(a=>a.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')[^\\[]*(?:\\[|\\.mkv|$)');return EPS.filter(x=>re.test(x.n)).length}
 function cover(srcs,n){if(!srcs.length)return `<span class="cv ph" data-n="${n}"></span>`;return `<span class="cv" data-n="${n}"><img src="${srcs[0]}" data-c="${srcs.slice(1).join('|')}" alt="" referrerpolicy="no-referrer" onerror="semCapa(this)"></span>`}
 function semCapa(i){const n=(i.dataset.c||'').split('|').filter(Boolean);if(n.length){i.dataset.c=n.slice(1).join('|');i.src=n[0];return}i.parentNode.classList.add('ph');i.remove()}
 function card(click,cv,titulo,c){return `<button class="card" onclick="${click}">${cv}<span class="ct">${titulo}</span><span class="cc${c?' has':''}">${c?c+' no PC':'Nenhum'}</span></button>`}
@@ -921,8 +950,8 @@ function draw(d){const e=asArr(d.eps);EPS=e;$('#s1').textContent=e.length;$('#s2
 let FILT='all',EMAP={},ES={v:'sagas',i:-1,j:-1,o:false},ARX=null;const FL=[['all','Todos'],['ok','Com PT-BR'],['pend','Falta juntar'],['nosub','Sem .ass']];
 function setF(f){FILT=f;drawList()}
 function arcOf(n){const m=n.match(/^\[[^\]]*\]\[[^\]]*\]\s*(.+?)\s+\d+(?:\s+Extended)?\s*\[/);return m?m[1]:'Outros'}
-function chOf(n){const m=n.match(/\]\[(\d+)/);return m?+m[1]:1e9}
-function arcRx(){if(ARX)return ARX;ARX=[];SAGAS.forEach((g,i)=>g.a.forEach((x,j)=>x.q.split('|').forEach(a=>ARX.push({i,j,l:a.length,re:new RegExp('\\] '+a.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'[^\\[]*\\[')}))));return ARX}
+function chOf(n){const m=n.match(/^\s*\[(?:One Pace\]\[)?(\d+)/);return m?+m[1]:1e9}
+function arcRx(){if(ARX)return ARX;ARX=[];SAGAS.forEach((g,i)=>g.a.forEach((x,j)=>x.q.split('|').forEach(a=>ARX.push({i,j,l:a.length,re:new RegExp('\\] '+a.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'[^\\[]*(?:\\[|\\.mkv|$)')}))));return ARX}
 function epArc(n){let b=null,bl=-1;for(const r of arcRx())if(r.l>bl&&r.re.test(n)){b=r;bl=r.l}return b?[b.i,b.j]:null}
 function eIn(x,i,j){const m=EMAP[x.n];return !!m&&m[0]==i&&(j<0||m[1]==j)}
 function eArcsCom(i){return SAGAS[i].a.map((x,j)=>({x,j,c:EPS.filter(e=>eIn(e,i,j)).length})).filter(o=>o.c)}
@@ -1003,7 +1032,7 @@ let files=asArr(r.files),oculto=0;
 /* Onigashima: o pack repete episodios que ja estao no arco Wano (ate o Wano 63 = capitulos 1014-1015); mostra so do capitulo 1016 em diante */
 if(/onigashima/i.test(t)){const n0=files.length;files=files.filter(f=>oniOk(f.n));oculto=n0-files.length}files=ordPack(files);
 PK[t]={tf:r.tf,root:r.root,files,oculto,sel:new Set(files.filter(f=>f.st=='novo').map(f=>f.i)),last:-1};render()}
-const ONI_EP=30,ONI_CAP=1015;
+const ONI_EP=20,ONI_CAP=1000;
 /* mostra "Onigashima 30" em diante; sem esse numero no nome, usa o capitulo do comeco do nome (1015 em diante) */
 function oniOk(n){const m=n.match(/onigashima\s+0*(\d{1,3})\b/i);if(m)return +m[1]>=ONI_EP;const c=n.match(/^\s*\[(?:One Pace\]\[)?(\d{3,4})/i);return !c||+c[1]>=ONI_CAP}
 /* ordem crescente: capitulo do comeco do nome; sem ele, Onigashima antes de End of Wano, depois o numero */
@@ -1097,7 +1126,7 @@ function Get-Episodios {
             # Sem ffprobe (ou se a leitura falhar), nao grava no cache: a analise sera refeita depois.
         }
         $novo[$k] = [bool]$script:CachePT[$k]
-        $a = @($ass | Where-Object { $v.Name.Contains(' ' + $_.BaseName + ' [') }).Count -gt 0
+        $a = @($ass | Where-Object { $b = $_.BaseName; $n = $v.Name; $n.Contains(' ' + $b + ' [') -or $n.Contains(' ' + $b + ' - ') -or $n.EndsWith(' ' + $b + '.mkv') }).Count -gt 0
         $s = if ($novo[$k]) { 'ok' } elseif ($a) { 'pend' } else { 'nosub' }
         $r += [pscustomobject]@{ n = $v.Name; s = $s }
     }
